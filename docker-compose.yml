@@ -1,0 +1,16 @@
+services:
+  dockdog:
+    build: .
+    environment:
+      DOCKDOG_PASSWORD: ${DOCKDOG_PASSWORD:?DOCKDOG_PASSWORD must be set}
+      DOCKDOG_DATA_DIR: /data
+      DOCKDOG_STORAGE_PATH: /data
+    ports:
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - dockdog_data:/data
+    restart: unless-stopped
+
+volumes:
+  dockdog_data:
