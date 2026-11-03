@@ -3,12 +3,17 @@ services:
     build: .
     environment:
       DOCKDOG_PASSWORD: ${DOCKDOG_PASSWORD:?DOCKDOG_PASSWORD must be set}
+      DOCKDOG_BACKUP_KEY: ${DOCKDOG_BACKUP_KEY:-}
+      DOCKDOG_AI_MODEL: ${DOCKDOG_AI_MODEL:-}
+      DOCKDOG_AI_BASE_URL: ${DOCKDOG_AI_BASE_URL:-}
+      DOCKDOG_AI_API_KEY: ${DOCKDOG_AI_API_KEY:-}
       DOCKDOG_DATA_DIR: /data
       DOCKDOG_STORAGE_PATH: /data
     ports:
       - "8080:8080"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - /proc/net:/host-proc-net:ro
       - dockdog_data:/data
     restart: unless-stopped
 
