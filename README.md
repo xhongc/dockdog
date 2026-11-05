@@ -6,9 +6,17 @@
 
 ## 界面预览
 
+### 浅色主题
+
 | Compose 项目 | Agent 部署 |
 | --- | --- |
 | ![Compose 项目页面](docs/screenshots/compose-projects.png) | ![Agent 部署页面](docs/screenshots/agent-deployment.png) |
+
+### 暗色主题
+
+| Compose 项目 | Agent 部署 |
+| --- | --- |
+| ![Compose 项目暗色主题](docs/screenshots/compose-projects-dark.png) | ![Agent 部署暗色主题](docs/screenshots/agent-deployment-dark.png) |
 
 ## 功能
 

@@ -6,9 +6,17 @@ Dockdog is a lightweight Docker management console for NAS systems. It brings co
 
 ## Screenshots
 
+### Light theme
+
 | Compose Projects | Agent Deployment |
 | --- | --- |
 | ![Compose projects page](docs/screenshots/compose-projects.png) | ![Agent deployment page](docs/screenshots/agent-deployment.png) |
+
+### Dark theme
+
+| Compose Projects | Agent Deployment |
+| --- | --- |
+| ![Compose projects page in dark theme](docs/screenshots/compose-projects-dark.png) | ![Agent deployment page in dark theme](docs/screenshots/agent-deployment-dark.png) |
 
 ## Features
 
