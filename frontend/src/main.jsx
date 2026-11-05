@@ -97,11 +97,14 @@ const savedLauncherState = () => {
 function AppLauncher({ openConsole, theme, setTheme }) {
   const [saved, setSaved] = useState(savedLauncherState)
   const [editing, setEditing] = useState(false)
+  const [search, setSearch] = useState('')
+  const [activeGroup, setActiveGroup] = useState('')
   const [draft, setDraft] = useState(null)
   const [groupDraft, setGroupDraft] = useState(null)
   const [renamingGroup, setRenamingGroup] = useState(null)
   const [error, setError] = useState('')
   const { apps, groups } = saved
+  const visibleApps = apps.filter(app => `${app.name} ${new URL(app.url).host}`.toLowerCase().includes(search.trim().toLowerCase()))
   const saveState = (nextApps, nextGroups = groups) => {
     try {
       localStorage.setItem(launcherStorageKey, JSON.stringify({ apps: nextApps, groups: nextGroups }))
@@ -168,13 +171,21 @@ function AppLauncher({ openConsole, theme, setTheme }) {
       </div>
     </header>
     <div className="launcher-body">
-      <div className="launcher-title"><h1>应用导航</h1><span>{apps.length} 个应用</span></div>
+      <section className="launcher-intro">
+        <div><p className="eyebrow">DOCKDOG / WORKSPACE</p><h1>应用导航</h1><p>常用服务，一处直达。</p></div>
+        <div className="launcher-count"><strong>{apps.length.toString().padStart(2, '0')}</strong><span>个应用</span></div>
+      </section>
+      <div className="launcher-tools">
+        <label className="launcher-search"><Search size={17}/><input type="search" aria-label="搜索应用" placeholder="搜索应用或地址" value={search} onChange={event => setSearch(event.target.value)}/>{search && <button type="button" aria-label="清除搜索" onClick={() => setSearch('')}><X size={15}/></button>}</label>
+        <div className="launcher-group-nav" aria-label="应用分组">{groups.map(group => <button type="button" className={activeGroup === group ? 'active' : ''} key={group} onClick={() => { setActiveGroup(group); document.getElementById(`launcher-group-${groups.indexOf(group)}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }}>{group}<span>{apps.filter(app => app.group === group).length}</span></button>)}</div>
+      </div>
       {error && !draft && <p className="launcher-error" role="alert">{error}</p>}
       {groupDraft !== null && <form className="launcher-group-form" onSubmit={addGroup}><label>分组名称<input autoFocus maxLength="40" value={groupDraft} onChange={event => setGroupDraft(event.target.value)} placeholder="例如影音娱乐"/></label><button type="submit" className="launcher-action launcher-console">{renamingGroup ? '保存名称' : '创建分组'}</button><button type="button" className="launcher-action" onClick={() => { setGroupDraft(null); setRenamingGroup(null) }}>取消</button></form>}
-      {groups.map(group => {
-        const items = apps.filter(app => app.group === group)
-        return <section className="launcher-group" aria-label={group} key={group} onDragOver={event => { if (editing) event.preventDefault() }} onDrop={event => { event.preventDefault(); if (editing) moveToGroup(event.dataTransfer.getData('text/plain'), group) }}>
-          <div className="launcher-group-head"><h2>{group}</h2><div className="launcher-group-meta"><span>{items.length} 个应用</span>{editing && <><button type="button" className="launcher-group-tool" aria-label={`重命名分组 ${group}`} title="重命名分组" onClick={() => { setGroupDraft(group); setRenamingGroup(group); setError('') }}><Pencil size={14}/></button><button type="button" className="launcher-group-tool" aria-label={`删除分组 ${group}`} title="删除分组" onClick={() => deleteGroup(group)}><Trash2 size={14}/></button></>}</div></div>
+      {groups.map((group, groupIndex) => {
+        const items = visibleApps.filter(app => app.group === group)
+        if (!items.length && search) return null
+        return <section id={`launcher-group-${groupIndex}`} className="launcher-group" aria-label={group} key={group} onDragOver={event => { if (editing) event.preventDefault() }} onDrop={event => { event.preventDefault(); if (editing) moveToGroup(event.dataTransfer.getData('text/plain'), group) }}>
+          <div className="launcher-group-head"><div><h2>{group}</h2></div><div className="launcher-group-meta"><span>{items.length} 个应用</span>{editing && <><button type="button" className="launcher-group-tool" aria-label={`重命名分组 ${group}`} title="重命名分组" onClick={() => { setGroupDraft(group); setRenamingGroup(group); setError('') }}><Pencil size={14}/></button><button type="button" className="launcher-group-tool" aria-label={`删除分组 ${group}`} title="删除分组" onClick={() => deleteGroup(group)}><Trash2 size={14}/></button></>}</div></div>
           {items.length ? <div className="launcher-grid">{items.map(app => <article className={`launcher-card ${editing ? 'is-editing' : ''}`} key={app.id} draggable={editing} onDragStart={event => { event.dataTransfer.setData('text/plain', app.id); event.dataTransfer.effectAllowed = 'move' }}>
             <a href={app.url} target="_blank" rel="noopener noreferrer" aria-label={`打开 ${app.name}`} onClick={event => { if (editing) event.preventDefault() }}>
               <span className="launcher-card-icon">{app.icon ? <img src={app.icon} alt="" /> : <Box size={22}/>}</span><strong>{app.name}</strong><small>{new URL(app.url).host}</small><ArrowUpRight className="launcher-card-arrow" size={17}/>
@@ -183,6 +194,7 @@ function AppLauncher({ openConsole, theme, setTheme }) {
           </article>)}</div> : <div className="launcher-dropzone">暂无应用</div>}
         </section>
       })}
+      {!visibleApps.length && <div className="launcher-empty-state"><Search size={20}/><strong>{search ? '没有匹配的应用' : '还没有应用入口'}</strong><span>{search ? '试试应用名称或地址中的其他关键词。' : '添加常用服务地址，集中管理你的 NAS 应用。'}</span>{!search && <button type="button" className="launcher-action launcher-console" onClick={() => { setEditing(true); setDraft({ name: '', url: '', group: groups[0], icon: '' }) }}><Plus size={15}/>添加第一个应用</button>}</div>}
     </div>
     {draft && <div className="launcher-overlay" onMouseDown={event => { if (event.target === event.currentTarget) setDraft(null) }}><form className="launcher-dialog" onSubmit={saveDraft} role="dialog" aria-modal="true" aria-labelledby="launcher-dialog-title">
       <div className="launcher-dialog-head"><h2 id="launcher-dialog-title">{draft.id ? '编辑应用' : '添加应用'}</h2><button type="button" onClick={() => setDraft(null)} aria-label="关闭"><X size={18}/></button></div>

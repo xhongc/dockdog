@@ -63,6 +63,20 @@ func authenticationEnabled() bool {
 	return err != nil || ok
 }
 
+func validateStartupAuthentication() error {
+	if configuredPassword() != "" {
+		return nil
+	}
+	_, ok, err := getAppState("admin-password")
+	if err != nil {
+		return fmt.Errorf("check administrator password: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("set DOCKDOG_PASSWORD before starting Dockdog")
+	}
+	return nil
+}
+
 func derivePasswordHash(password string, salt []byte) []byte {
 	const rounds = 160000
 	mac := hmac.New(sha256.New, []byte(password))

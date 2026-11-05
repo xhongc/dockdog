@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: go test -race ./...
+      - run: go vet ./...
+      - run: npm ci
+      - run: npm run build
+      - run: node --test frontend/src/agentDraft.test.js
+      - run: docker compose config --quiet
+        env:
+          DOCKDOG_PASSWORD: ci-only-password
+      - run: go test -run '^TestRealVolumeBackup$' ./...
+        env:
+          DOCKDOG_REAL_BACKUP_TEST: '1'
+      - run: docker build -t dockdog:ci .

@@ -2677,6 +2677,9 @@ func api(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
+	if err := validateStartupAuthentication(); err != nil {
+		log.Fatal(err)
+	}
 	if err := loadJobs(); err != nil {
 		log.Printf("job history unavailable: %v", err)
 	}

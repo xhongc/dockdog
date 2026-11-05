@@ -69,6 +69,24 @@ func TestAuthenticationFailsClosedWhenStoreIsUnavailable(t *testing.T) {
 	}
 }
 
+func TestStartupRequiresConfiguredAdministratorPassword(t *testing.T) {
+	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
+	t.Setenv("DOCKDOG_PASSWORD", "")
+	if err := validateStartupAuthentication(); err == nil {
+		t.Fatal("startup accepted an installation without an administrator password")
+	}
+	if err := saveAdminPassword("stored-admin-password"); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateStartupAuthentication(); err != nil {
+		t.Fatalf("startup rejected the stored administrator password: %v", err)
+	}
+	t.Setenv("DOCKDOG_PASSWORD", "environment-password")
+	if err := validateStartupAuthentication(); err != nil {
+		t.Fatalf("startup rejected the configured environment password: %v", err)
+	}
+}
+
 func TestAdminPasswordRotationRetainsCurrentSession(t *testing.T) {
 	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
 	t.Setenv("DOCKDOG_PASSWORD", "old-password")
