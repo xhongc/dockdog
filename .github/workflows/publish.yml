@@ -75,7 +75,7 @@ jobs:
               -p 127.0.0.1::8080 "$IMAGE@$DIGEST"
             port=$(docker port dockdog-smoke 8080/tcp | cut -d: -f2)
             curl --fail --silent --show-error --retry 20 --retry-delay 2 \
-              --retry-connrefused --max-time 10 \
+              --retry-all-errors --max-time 10 \
               "http://127.0.0.1:$port/api/session" | \
               jq -e '.required == true and .authenticated == false'
             curl --fail --silent --show-error "http://127.0.0.1:$port/" -o /dev/null
