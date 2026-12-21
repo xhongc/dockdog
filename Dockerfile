@@ -1,15 +1,17 @@
-FROM node:22-alpine AS frontend
+FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY frontend ./frontend
 RUN npm run build
 
-FROM golang:1.23-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS build
+ARG TARGETOS
+ARG TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum main.go store.go updater.go registry.go resource_ops.go admin.go backup.go ai.go agent.go ./
 COPY --from=frontend /src/web ./web
-RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /dockdog .
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w' -o /dockdog .
 
 FROM alpine:3.22 AS pigo
 ARG TARGETARCH
