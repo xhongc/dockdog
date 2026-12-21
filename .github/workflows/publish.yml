@@ -62,6 +62,25 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=publish
           cache-to: type=gha,mode=max,scope=publish
+      - name: Pull and smoke test both architectures
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          trap 'docker logs dockdog-smoke 2>/dev/null || true; docker rm -f dockdog-smoke 2>/dev/null || true' EXIT
+          for platform in linux/amd64 linux/arm64; do
+            docker pull --platform "$platform" "$IMAGE@$DIGEST"
+            docker run -d --name dockdog-smoke --platform "$platform" \
+              -e DOCKDOG_PASSWORD=ci-smoke-test-password \
+              -p 127.0.0.1::8080 "$IMAGE@$DIGEST"
+            port=$(docker port dockdog-smoke 8080/tcp | cut -d: -f2)
+            curl --fail --silent --show-error --retry 20 --retry-delay 2 \
+              --retry-connrefused --max-time 10 \
+              "http://127.0.0.1:$port/api/session" | \
+              jq -e '.required == true and .authenticated == false'
+            curl --fail --silent --show-error "http://127.0.0.1:$port/" -o /dev/null
+            docker rm -f dockdog-smoke
+          done
       - name: Record published image
         env:
           IMAGE: ${{ steps.image.outputs.name }}
