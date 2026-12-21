@@ -30,12 +30,28 @@ jobs:
         id: image
         env:
           REPOSITORY: ${{ github.repository }}
-        run: echo "name=ghcr.io/${REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+        run: |
+          echo "name=ghcr.io/${REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            image="${DOCKERHUB_IMAGE:-${DOCKERHUB_USERNAME}/dockdog}"
+            echo "dockerhub=${image,,}" >> "$GITHUB_OUTPUT"
+            echo 'dockerhub_enabled=true' >> "$GITHUB_OUTPUT"
+          elif [ -n "$DOCKERHUB_USERNAME" ] || [ -n "$DOCKERHUB_TOKEN" ]; then
+            echo '::error::Set both DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets.'
+            exit 1
+          else
+            echo '::notice::Docker Hub publishing skipped: credentials are not configured.'
+          fi
       - name: Generate image metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ steps.image.outputs.name }}
+          images: |
+            ${{ steps.image.outputs.name }}
+            ${{ steps.image.outputs.dockerhub }}
           tags: |
             type=raw,value=edge,enable=${{ github.ref == 'refs/heads/main' }}
             type=semver,pattern={{version}}
@@ -51,6 +67,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to Docker Hub
+        if: steps.image.outputs.dockerhub_enabled == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Build and publish
         id: build
         uses: docker/build-push-action@v6
@@ -80,6 +103,16 @@ jobs:
               jq -e '.required == true and .authenticated == false'
             curl --fail --silent --show-error "http://127.0.0.1:$port/" -o /dev/null
             docker rm -f dockdog-smoke
+          done
+      - name: Verify Docker Hub manifests
+        if: steps.image.outputs.dockerhub_enabled == 'true'
+        env:
+          IMAGE: ${{ steps.image.outputs.dockerhub }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          docker buildx imagetools inspect "$IMAGE@$DIGEST"
+          for platform in linux/amd64 linux/arm64; do
+            docker pull --platform "$platform" "$IMAGE@$DIGEST"
           done
       - name: Record published image
         env:

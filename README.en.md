@@ -54,7 +54,21 @@ The default is the stable `latest` image. Before the first stable release, set `
 - Prerelease tags such as `v0.3.0-rc.1` publish the prerelease without updating `latest`.
 - To retry, run **Publish image** manually on `main` or a version tag in Actions.
 
-Publishing uses the built-in `GITHUB_TOKEN`; no additional secret is required. The repository must allow Actions to write Packages. After the first publication, set the GitHub package visibility to Public for anonymous pulls. Forks publish to their own `ghcr.io/<owner>/<repo>`; adjust `DOCKDOG_IMAGE` accordingly.
+GHCR publishing uses the built-in `GITHUB_TOKEN`; no additional secret is required. The repository must allow Actions to write Packages. After the first publication, set the GitHub package visibility to Public for anonymous pulls. Forks publish to their own `ghcr.io/<owner>/<repo>`; adjust `DOCKDOG_IMAGE` accordingly.
+
+### Also publish to Docker Hub
+
+Under **Settings → Secrets and variables → Actions**, add:
+
+| Type | Name | Value |
+| --- | --- | --- |
+| Secret | `DOCKERHUB_USERNAME` | Docker Hub username |
+| Secret | `DOCKERHUB_TOKEN` | Docker Hub access token with write access to the target repository |
+| Variable (optional) | `DOCKERHUB_IMAGE` | Full image name, e.g. `yourname/dockdog`; defaults to `<DOCKERHUB_USERNAME>/dockdog` |
+
+Then manually run **Publish image** in Actions. Both registries receive the same tags and architectures; the workflow also verifies both Docker Hub architectures can be pulled. Without either secret, only GHCR is published. Configuring only one secret fails with a configuration error.
+
+Make the Docker Hub repository Public for anonymous pulls. Set `DOCKDOG_IMAGE=yourname/dockdog:edge` to use it. Store the token as a Secret, never as a plain Variable.
 
 ### Optional environment variables
 

@@ -56,7 +56,21 @@ DOCKDOG_PASSWORD='change-this-password' docker compose up -d --pull always --no-
 - 预发布标签（例如 `v0.3.0-rc.1`）：发布预发布版本，不更新 `latest`。
 - 可在 Actions 的 **Publish image** 页面手动选择 `main` 或版本标签重新发布。
 
-发布使用仓库自带的 `GITHUB_TOKEN`，无需配置额外 Secret。仓库须允许 Actions 写入 Packages；首次发布后，在 GitHub Package 设置中将镜像可见性设为 Public，才能匿名拉取。Fork 会发布到自己的 `ghcr.io/<owner>/<repo>`，需相应修改 `DOCKDOG_IMAGE`。
+GHCR 发布使用仓库自带的 `GITHUB_TOKEN`，无需配置额外 Secret。仓库须允许 Actions 写入 Packages；首次发布后，在 GitHub Package 设置中将镜像可见性设为 Public，才能匿名拉取。Fork 会发布到自己的 `ghcr.io/<owner>/<repo>`，需相应修改 `DOCKDOG_IMAGE`。
+
+### 同步发布到 Docker Hub
+
+在 GitHub 仓库 **Settings → Secrets and variables → Actions** 中添加：
+
+| 类型 | 名称 | 内容 |
+| --- | --- | --- |
+| Secret | `DOCKERHUB_USERNAME` | Docker Hub 用户名 |
+| Secret | `DOCKERHUB_TOKEN` | 有目标镜像仓库写入权限的 Docker Hub Access Token |
+| Variable（可选） | `DOCKERHUB_IMAGE` | 完整镜像名称，例如 `yourname/dockdog`；默认 `<DOCKERHUB_USERNAME>/dockdog` |
+
+配置完成后，在 Actions 中手动运行 **Publish image** 即可同步发布。两个仓库使用相同标签和双架构镜像，流程也会验证 Docker Hub 的两个架构均可拉取。未配置两个 Secret 时仅发布 GHCR；只配置一个时会提示配置错误。
+
+将 Docker Hub 仓库设为 Public 后可匿名拉取，并可通过 `DOCKDOG_IMAGE=yourname/dockdog:edge` 使用该镜像。访问令牌应保存在 Secret 中，不要使用普通 Variable。
 
 ### 可选环境变量
 
