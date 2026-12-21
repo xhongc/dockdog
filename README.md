@@ -51,10 +51,10 @@ DOCKDOG_PASSWORD='change-this-password' docker compose up -d --pull always --no-
 
 发布规则：
 
-- 推送到 `main`：发布 `edge` 和 `sha-<短提交号>`。
+- 推送到 `release`：发布 `edge` 和 `sha-<短提交号>`。
 - 推送语义化版本标签（例如 `v0.2.0`）：发布 `0.2.0`、`0.2` 和 `latest`。
 - 预发布标签（例如 `v0.3.0-rc.1`）：发布预发布版本，不更新 `latest`。
-- 可在 Actions 的 **Publish image** 页面手动选择 `main` 或版本标签重新发布。
+- 可在 Actions 的 **Publish image** 页面手动选择 `release` 或版本标签重新发布。
 
 GHCR 发布使用仓库自带的 `GITHUB_TOKEN`，无需配置额外 Secret。仓库须允许 Actions 写入 Packages；首次发布后，在 GitHub Package 设置中将镜像可见性设为 Public，才能匿名拉取。Fork 会发布到自己的 `ghcr.io/<owner>/<repo>`，需相应修改 `DOCKDOG_IMAGE`。
 

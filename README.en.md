@@ -49,10 +49,10 @@ DOCKDOG_PASSWORD='change-this-password' docker compose up -d --pull always --no-
 
 The default is the stable `latest` image. Before the first stable release, set `DOCKDOG_IMAGE=ghcr.io/xhongc/dockdog:edge`. Set `DOCKDOG_IMAGE` to a version tag to pin a release.
 
-- Push to `main`: publishes `edge` and `sha-<short commit>`.
+- Push to `release`: publishes `edge` and `sha-<short commit>`.
 - Push a semantic version tag such as `v0.2.0`: publishes `0.2.0`, `0.2`, and `latest`.
 - Prerelease tags such as `v0.3.0-rc.1` publish the prerelease without updating `latest`.
-- To retry, run **Publish image** manually on `main` or a version tag in Actions.
+- To retry, run **Publish image** manually on `release` or a version tag in Actions.
 
 GHCR publishing uses the built-in `GITHUB_TOKEN`; no additional secret is required. The repository must allow Actions to write Packages. After the first publication, set the GitHub package visibility to Public for anonymous pulls. Forks publish to their own `ghcr.io/<owner>/<repo>`; adjust `DOCKDOG_IMAGE` accordingly.
 
