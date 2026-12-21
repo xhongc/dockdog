@@ -63,7 +63,7 @@ Under **Settings → Secrets and variables → Actions**, add:
 | Type | Name | Value |
 | --- | --- | --- |
 | Secret | `DOCKERHUB_USERNAME` | Docker Hub username |
-| Secret | `DOCKERHUB_TOKEN` | Docker Hub access token with write access to the target repository |
+| Secret | `DOCKERHUB_PASSWORD` | Docker Hub access token with write access to the target repository |
 | Variable (optional) | `DOCKERHUB_IMAGE` | Full image name, e.g. `yourname/dockdog`; defaults to `<DOCKERHUB_USERNAME>/dockdog` |
 
 Then manually run **Publish image** in Actions. Both registries receive the same tags and architectures; the workflow also verifies both Docker Hub architectures can be pulled. Without either secret, only GHCR is published. Configuring only one secret fails with a configuration error.

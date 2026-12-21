@@ -65,7 +65,7 @@ GHCR 发布使用仓库自带的 `GITHUB_TOKEN`，无需配置额外 Secret。�
 | 类型 | 名称 | 内容 |
 | --- | --- | --- |
 | Secret | `DOCKERHUB_USERNAME` | Docker Hub 用户名 |
-| Secret | `DOCKERHUB_TOKEN` | 有目标镜像仓库写入权限的 Docker Hub Access Token |
+| Secret | `DOCKERHUB_PASSWORD` | 有目标镜像仓库写入权限的 Docker Hub Access Token |
 | Variable（可选） | `DOCKERHUB_IMAGE` | 完整镜像名称，例如 `yourname/dockdog`；默认 `<DOCKERHUB_USERNAME>/dockdog` |
 
 配置完成后，在 Actions 中手动运行 **Publish image** 即可同步发布。两个仓库使用相同标签和双架构镜像，流程也会验证 Docker Hub 的两个架构均可拉取。未配置两个 Secret 时仅发布 GHCR；只配置一个时会提示配置错误。

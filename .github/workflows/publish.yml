@@ -31,16 +31,16 @@ jobs:
         env:
           REPOSITORY: ${{ github.repository }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
           DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
         run: |
           echo "name=ghcr.io/${REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_PASSWORD" ]; then
             image="${DOCKERHUB_IMAGE:-${DOCKERHUB_USERNAME}/dockdog}"
             echo "dockerhub=${image,,}" >> "$GITHUB_OUTPUT"
             echo 'dockerhub_enabled=true' >> "$GITHUB_OUTPUT"
-          elif [ -n "$DOCKERHUB_USERNAME" ] || [ -n "$DOCKERHUB_TOKEN" ]; then
-            echo '::error::Set both DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets.'
+          elif [ -n "$DOCKERHUB_USERNAME" ] || [ -n "$DOCKERHUB_PASSWORD" ]; then
+            echo '::error::Set both DOCKERHUB_USERNAME and DOCKERHUB_PASSWORD secrets.'
             exit 1
           else
             echo '::notice::Docker Hub publishing skipped: credentials are not configured.'
@@ -73,7 +73,7 @@ jobs:
         with:
           registry: docker.io
           username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          password: ${{ secrets.DOCKERHUB_PASSWORD }}
       - name: Build and publish
         id: build
         uses: docker/build-push-action@v6
