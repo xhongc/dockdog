@@ -33,21 +33,49 @@
 
 需要 Docker Engine 和 Docker Compose。Docker socket 等价于宿主机管理权限，请只在可信内网使用，并在 NAS 反向代理上启用 HTTPS。
 
+将以下内容保存为 `compose.yaml`，无需下载源码或本地构建：
+
+```yaml
+services:
+  dockdog:
+    image: ${DOCKDOG_IMAGE:-xhongc/dockdog:edge}
+    environment:
+      DOCKDOG_PASSWORD: ${DOCKDOG_PASSWORD:?DOCKDOG_PASSWORD must be set}
+      DOCKDOG_BACKUP_KEY: ${DOCKDOG_BACKUP_KEY:-}
+      DOCKDOG_AI_MODEL: ${DOCKDOG_AI_MODEL:-}
+      DOCKDOG_AI_BASE_URL: ${DOCKDOG_AI_BASE_URL:-}
+      DOCKDOG_AI_API_KEY: ${DOCKDOG_AI_API_KEY:-}
+      DOCKDOG_DATA_DIR: /data
+      DOCKDOG_STORAGE_PATH: /data
+    ports:
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /proc/net:/host-proc-net:ro
+      - dockdog_data:/data
+    restart: unless-stopped
+
+volumes:
+  dockdog_data:
+```
+
+启动服务：
+
 ```bash
-DOCKDOG_PASSWORD='change-this-password' docker compose up --build
+DOCKDOG_PASSWORD='change-this-password' docker compose up -d --pull always
 ```
 
 打开 <http://localhost:8080>。`DOCKDOG_PASSWORD` 必须是随机长密码，建议通过 NAS Secret 或环境变量注入，不要提交到仓库。
 
 ### 使用发布镜像
 
-GitHub Actions 在 CI 通过后将镜像发布到 `ghcr.io/xhongc/dockdog`，支持 `linux/amd64` 和 `linux/arm64`。
+Docker Hub 镜像为 `xhongc/dockdog`，同时提供 `ghcr.io/xhongc/dockdog` 镜像，均支持 `linux/amd64` 和 `linux/arm64`。
 
 ```bash
 DOCKDOG_PASSWORD='change-this-password' docker compose up -d --pull always --no-build
 ```
 
-默认使用 `latest` 正式版；首次正式发布前可设置 `DOCKDOG_IMAGE=ghcr.io/xhongc/dockdog:edge`。建议正式使用时通过 `DOCKDOG_IMAGE` 固定版本。
+上面的配置默认使用 Docker Hub 的 `edge` 标签。正式版本发布后，可通过 `DOCKDOG_IMAGE=xhongc/dockdog:0.2.0` 等版本标签固定版本；`latest` 仅在正式版本发布时生成。使用 GHCR 时设置 `DOCKDOG_IMAGE=ghcr.io/xhongc/dockdog:edge`。
 
 发布规则：
 

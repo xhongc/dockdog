@@ -33,21 +33,49 @@ Dockdog is a lightweight Docker management console for NAS systems. It brings co
 
 Docker Engine and Docker Compose are required. Access to the Docker socket is equivalent to host administration, so run Dockdog only on a trusted network and enable HTTPS on your NAS reverse proxy.
 
+Save the following as `compose.yaml`. No source checkout or local build is required:
+
+```yaml
+services:
+  dockdog:
+    image: ${DOCKDOG_IMAGE:-xhongc/dockdog:edge}
+    environment:
+      DOCKDOG_PASSWORD: ${DOCKDOG_PASSWORD:?DOCKDOG_PASSWORD must be set}
+      DOCKDOG_BACKUP_KEY: ${DOCKDOG_BACKUP_KEY:-}
+      DOCKDOG_AI_MODEL: ${DOCKDOG_AI_MODEL:-}
+      DOCKDOG_AI_BASE_URL: ${DOCKDOG_AI_BASE_URL:-}
+      DOCKDOG_AI_API_KEY: ${DOCKDOG_AI_API_KEY:-}
+      DOCKDOG_DATA_DIR: /data
+      DOCKDOG_STORAGE_PATH: /data
+    ports:
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /proc/net:/host-proc-net:ro
+      - dockdog_data:/data
+    restart: unless-stopped
+
+volumes:
+  dockdog_data:
+```
+
+Start the service:
+
 ```bash
-DOCKDOG_PASSWORD='change-this-password' docker compose up --build
+DOCKDOG_PASSWORD='change-this-password' docker compose up -d --pull always
 ```
 
 Open <http://localhost:8080>. `DOCKDOG_PASSWORD` must be a long random password. Inject it through your NAS secret store or environment, and never commit it to the repository.
 
 ### Published images
 
-After CI passes, GitHub Actions publishes `ghcr.io/xhongc/dockdog` for `linux/amd64` and `linux/arm64`.
+Images are available as `xhongc/dockdog` on Docker Hub and `ghcr.io/xhongc/dockdog` on GHCR, both for `linux/amd64` and `linux/arm64`.
 
 ```bash
 DOCKDOG_PASSWORD='change-this-password' docker compose up -d --pull always --no-build
 ```
 
-The default is the stable `latest` image. Before the first stable release, set `DOCKDOG_IMAGE=ghcr.io/xhongc/dockdog:edge`. Set `DOCKDOG_IMAGE` to a version tag to pin a release.
+The configuration above defaults to Docker Hub’s `edge` tag. Once a stable version is published, pin it with a version tag such as `DOCKDOG_IMAGE=xhongc/dockdog:0.2.0`. The `latest` tag is only created for stable releases. To use GHCR, set `DOCKDOG_IMAGE=ghcr.io/xhongc/dockdog:edge`.
 
 - Push to `release`: publishes `edge` and `sha-<short commit>`.
 - Push a semantic version tag such as `v0.2.0`: publishes `0.2.0`, `0.2`, and `latest`.
