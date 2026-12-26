@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowUpRight, Ban, Check, Clock3, History, Loader2, MessageSquare, Plus, RefreshCw, Send, Settings2, ShieldAlert, ShieldCheck, Terminal, Wrench, X } from 'lucide-react'
 
 const sessionStorageKey = 'dockdog.agent.session'
@@ -196,7 +196,8 @@ export default function AgentPage({ api, hidden, onOpenSettings }) {
   const [tab, setTab] = useState('tools')
   const [history, setHistory] = useState([])
   const [historyBusy, setHistoryBusy] = useState(false)
-  const bottom = useRef(null)
+  const thread = useRef(null)
+  const followReply = useRef(true)
   const runsRef = useRef(runs)
   runsRef.current = runs
 
@@ -220,6 +221,7 @@ export default function AgentPage({ api, hidden, onOpenSettings }) {
     try {
       const data = await api(`/api/agent/runs?sessionId=${encodeURIComponent(id)}&limit=20`)
       const list = data.runs || []
+      followReply.current = true
       setSessionId(id); storeSessionId(id)
       setRuns(list)
       const live = [...list].reverse().find(run => isLive(run.status))
@@ -249,7 +251,11 @@ export default function AgentPage({ api, hidden, onOpenSettings }) {
   const busyRun = useMemo(() => [...runs].reverse().find(run => isBusy(run.status)) || null, [runs])
   const sessionBusy = Boolean(busyRun) || sending
 
-  useEffect(() => { if (!hidden) bottom.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }) }, [runs, hidden])
+  useLayoutEffect(() => {
+    if (!hidden && followReply.current && thread.current) {
+      thread.current.scrollTop = thread.current.scrollHeight
+    }
+  }, [runs, hidden])
 
   const activeRunID = activeRun?.id
   useEffect(() => {
@@ -279,6 +285,7 @@ export default function AgentPage({ api, hidden, onOpenSettings }) {
     try {
       const data = await api('/api/agent/runs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message, sessionId }) })
       const run = data.run
+      followReply.current = true
       if (run.sessionId && run.sessionId !== sessionId) { setSessionId(run.sessionId); storeSessionId(run.sessionId) }
       replaceRun(run); setActiveRunId(run.id); setInput('')
       loadHistory()
@@ -327,7 +334,10 @@ export default function AgentPage({ api, hidden, onOpenSettings }) {
           <div><MessageSquare size={16}/><strong>{sessionId ? '当前会话' : '新会话'}</strong></div>
           <span className={`aw-session-state ${busyRun ? 'is-busy' : ''}`}>{busyRun ? (busyRun.status === 'awaiting_approval' ? '等待你的审批' : 'Agent 正在执行…') : '就绪'}</span>
         </div>
-        <div className="aw-thread" aria-live="polite">
+        <div className="aw-thread" ref={thread} aria-live="polite" onScroll={event => {
+          const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
+          followReply.current = scrollHeight - scrollTop - clientHeight <= 2
+        }}>
           {!runs.length && <div className="aw-empty">
             <span className="aw-empty-icon"><ShieldCheck size={24}/></span>
             <strong>交给 Agent 一个 NAS 运维任务</strong>
@@ -335,7 +345,6 @@ export default function AgentPage({ api, hidden, onOpenSettings }) {
             <div className="aw-examples">{examples.map(example => <button type="button" key={example} className="aw-example" onClick={() => send(example)} disabled={sessionBusy || !configured}>{example}<ArrowUpRight size={13}/></button>)}</div>
           </div>}
           {runs.map(run => <RunCard key={run.id} run={run} approverBusy={approvingId === run.id} onDecide={decide}/>)}
-          <div ref={bottom}/>
         </div>
         {error && <div className="form-error aw-error" role="alert">{error}</div>}
         <form className="aw-composer" onSubmit={submitMessage}>

@@ -162,6 +162,23 @@ func temporaryDockerConfig() (string, func(), error) {
 		return "", nil, err
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
+	hostConfigDir := os.Getenv("DOCKER_CONFIG")
+	if hostConfigDir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			hostConfigDir = filepath.Join(home, ".docker")
+		}
+	}
+	if hostConfigDir != "" {
+		plugins, err := filepath.Abs(filepath.Join(hostConfigDir, "cli-plugins"))
+		if err == nil {
+			// Preserve plugin discovery when using Dockdog's isolated credentials.
+			err = os.Symlink(plugins, filepath.Join(dir, "cli-plugins"))
+		}
+		if err != nil {
+			cleanup()
+			return "", nil, err
+		}
+	}
 	content, err := json.Marshal(config)
 	if err == nil {
 		err = os.WriteFile(filepath.Join(dir, "config.json"), content, 0600)

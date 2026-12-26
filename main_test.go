@@ -417,6 +417,21 @@ func TestResourceEndpointsRequireAuthentication(t *testing.T) {
 	}
 }
 
+func TestTemporaryDockerConfigPreservesPluginPath(t *testing.T) {
+	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
+	hostConfig := t.TempDir()
+	t.Setenv("DOCKER_CONFIG", hostConfig)
+	dir, cleanup, err := temporaryDockerConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	target, err := os.Readlink(filepath.Join(dir, "cli-plugins"))
+	if err != nil || target != filepath.Join(hostConfig, "cli-plugins") {
+		t.Fatalf("plugin directory = %q, %v", target, err)
+	}
+}
+
 func TestRegistryAddressValidationAndSettings(t *testing.T) {
 	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
 	for input, expected := range map[string]string{"ghcr.io": "ghcr.io", "https://registry.example:5443": "registry.example:5443"} {
