@@ -28,7 +28,7 @@ Dockdog is a lightweight Docker management console for NAS systems. It brings co
 - Schedule image updates, container restarts, Docker volume backups, and directory backups
 - Agent-native control plane with 14 governed tools for status queries, container and project actions, Compose preflight, and deployment
 - Model orchestration through OpenAI-compatible function calling, with mandatory human approval for high-risk writes, automatic argument redaction, and run auditing
-- `/api/agent/*` APIs for external Agents, authenticated by a browser session or the `DOCKDOG_AGENT_TOKEN` bearer token
+- `/api/agent/*` APIs for external Agents, authenticated by a browser session, the `DOCKDOG_AGENT_TOKEN` bearer token (discover and invoke, never approve), or the `DOCKDOG_AGENT_APPROVAL_TOKEN` bearer token (view and approve only)
 - Agent workbench as the default home page, alongside the application launcher and all existing management pages
 - Keep frequently used NAS service links in an application launcher
 
@@ -49,6 +49,7 @@ services:
       DOCKDOG_AI_BASE_URL: ${DOCKDOG_AI_BASE_URL:-}
       DOCKDOG_AI_API_KEY: ${DOCKDOG_AI_API_KEY:-}
       DOCKDOG_AGENT_TOKEN: ${DOCKDOG_AGENT_TOKEN:-}
+      DOCKDOG_AGENT_APPROVAL_TOKEN: ${DOCKDOG_AGENT_APPROVAL_TOKEN:-}
       DOCKDOG_DATA_DIR: /data
       DOCKDOG_STORAGE_PATH: /data
     ports:
@@ -112,7 +113,8 @@ Make the Docker Hub repository Public for anonymous pulls. Set `DOCKDOG_IMAGE=yo
 | `DOCKDOG_AI_MODEL` | Default Agent model on first startup |
 | `DOCKDOG_AI_BASE_URL` | OpenAI-compatible API endpoint |
 | `DOCKDOG_AI_API_KEY` | Server-side Agent API key; it is never shown in the UI |
-| `DOCKDOG_AGENT_TOKEN` | Bearer token for external Agents calling `/api/agent/*`; when empty, only a signed-in browser session can use these endpoints |
+| `DOCKDOG_AGENT_TOKEN` | Bearer token for external Agents calling `/api/agent/*`; it can start runs and invoke tools but cannot approve. When empty, only a signed-in browser session can use these endpoints |
+| `DOCKDOG_AGENT_APPROVAL_TOKEN` | Optional separate approval token: it can only view runs and submit approvals, never start runs or invoke tools. Use a different random value from `DOCKDOG_AGENT_TOKEN` |
 | `DOCKDOG_AGENT_DEPLOY_WAIT_SECONDS` | How long `deploy_project` waits for a deployment to finish; defaults to `180` and is clamped to 10–600 |
 
 Agent example:
@@ -122,7 +124,8 @@ DOCKDOG_PASSWORD='change-this-password' \
 DOCKDOG_AI_MODEL=gpt-4o-mini \
 DOCKDOG_AI_BASE_URL=https://api.openai.com/v1 \
 DOCKDOG_AI_API_KEY='your-api-key' \
-DOCKDOG_AGENT_TOKEN='another-long-random-token' \
+DOCKDOG_AGENT_TOKEN='agent-long-random-token' \
+DOCKDOG_AGENT_APPROVAL_TOKEN='approval-long-random-token' \
 docker compose up --build
 ```
 
@@ -182,6 +185,8 @@ Run statuses: `queued`, `running`, `awaiting_approval`, `completed`, `failed`. S
 ### Approval and security semantics
 
 - High-risk tools (`risk=high`) are never executed directly by the model. Direct HTTP calls must either carry `"approved": true` or go through the human approval flow during a run.
+- Separation of duties: `DOCKDOG_AGENT_TOKEN` can start runs and invoke tools but can never approve — `POST /api/agent/runs/{id}/approve` returns `403` with `"approvalRequired": true`. Only a signed-in browser session or the separately configured `DOCKDOG_AGENT_APPROVAL_TOKEN` may approve, and the approval token can only call `GET /api/agent/manifest`, `GET /api/agent/runs`, `GET /api/agent/runs/{id}`, and `POST /api/agent/runs/{id}/approve`. If both variables hold the same value, the caller only gets the agent token's rights and still cannot approve.
+- Dangerous Compose settings are blocked server-side: `preflight_compose` and `deploy_project` inspect the normalized config (after overrides, anchors, and short syntax are expanded) for `privileged`, `host` in `network_mode` / `pid` / `ipc` / `uts` / `userns_mode` / `cgroup`, dangerous `cap_add` values (`ALL`, `SYS_ADMIN`, `SYS_MODULE`, `SYS_PTRACE`, `SYS_RAWIO`, `DAC_READ_SEARCH`), `security_opt` containing `unconfined` or `label:disable`, host `devices`, and mounts of `docker.sock` / `podman.sock` / `containerd.sock`. When any are found, `preflight_compose` reports them in `safetyIssues` and `deploy_project` fails immediately so the model can fix the config (`beginComposeDeployment` returns `422` with `safetyIssues`); the call never reaches approval or deployment. Manual deployments in the Compose editor are not restricted: `/api/compose` does not enforce this, and `/api/compose/preflight` merely returns `safetyIssues`, which the editor shows as a confirmation notice.
 - Tool arguments are redacted before they are written to runs, steps, and messages: values of keys such as `password`, `apiKey`, and `token`, plus password-like variables in `.env` and Compose files, are replaced with `[已隐藏]`. The only exception is the `DOCKDOG_SECRET_<UPPER_NAME>` placeholder, which is preserved so the approval card knows which secrets to collect.
 - Raw arguments for pending calls exist only in `Runtime` memory; `agent_runs`, steps, and messages only ever contain redacted arguments. Secret values typed by the user at approval time are likewise used in process memory for that execution only: they are never written to the database, never added to messages or steps, never sent to the model, and are discarded once the call finishes.
 - Pending approvals become invalid after a process restart (`Approve` returns `409` with `"expired": true`). On startup, `FailInterrupted` marks unfinished runs as `failed` so nothing stays “running” forever.
@@ -203,8 +208,8 @@ Run statuses: `queued`, `running`, `awaiting_approval`, `completed`, `failed`. S
 | `list_ports` | Show port usage and reservations | Low | read |
 | `list_automation` | List automation jobs and backup schedules | Low | read |
 | `get_job` | Check background job progress; finished deployment jobs include access URLs | Low | read |
-| `preflight_compose` | Validate Compose, `.env`, override, ports, and mounts without changing the system | Low | read |
-| `deploy_project` | Start a Compose deployment job and wait for it (180 s by default), returning the status and `accessUrls`; can replace an existing project | High (approval required) | deploy |
+| `preflight_compose` | Validate Compose, `.env`, override, ports, and mounts, and report risky settings the Agent may not deploy in `safetyIssues`; does not change the system | Low | read |
+| `deploy_project` | Start a Compose deployment job and wait for it (180 s by default), returning the status and `accessUrls`; refuses dangerous settings (the error includes `safetyIssues`); can replace an existing project | High (approval required) | deploy |
 | `manage_project` | Start, stop, restart, update, or roll back a project | High (approval required) | operate |
 | `manage_container` | Start, stop, restart, pause, unpause, kill, or remove a container | High (approval required) | operate |
 
@@ -225,14 +230,15 @@ The model name and endpoint come from the settings page or the `DOCKDOG_AI_MODEL
 
 All `/api/agent/*` endpoints return JSON with `Cache-Control: no-store`. Authenticate with one of:
 
-- The session cookie from a browser login (all scopes).
-- `Authorization: Bearer <DOCKDOG_AGENT_TOKEN>`: valid for `/api/agent/*` only, with the read / operate / deploy scopes, and cannot access other management endpoints.
+- The session cookie from a browser login (all scopes, may approve).
+- `Authorization: Bearer <DOCKDOG_AGENT_TOKEN>`: valid for `/api/agent/*` only, with the read / operate / deploy scopes; it cannot access other management endpoints and cannot approve (`/approve` returns `403` with `"approvalRequired": true`).
+- `Authorization: Bearer <DOCKDOG_AGENT_APPROVAL_TOKEN>` (optional): may only read the manifest, the run list, and single runs, and submit approvals; it cannot start runs, invoke tools, or call anything else (`403`).
 
-Missing or invalid credentials return `401` with `WWW-Authenticate: Bearer realm="dockdog-agent"`. When `DOCKDOG_AGENT_TOKEN` is empty, only a browser session can access the API. Use a long random token and store it like an admin password.
+Missing or invalid credentials return `401` with `WWW-Authenticate: Bearer realm="dockdog-agent"`. When `DOCKDOG_AGENT_TOKEN` is empty, only a browser session can access the API; when `DOCKDOG_AGENT_APPROVAL_TOKEN` is not set, only a browser session can approve. Use distinct long random values for the two tokens and store them like an admin password; if both are set to the same value, the server only grants agent token rights and approval still fails.
 
 | Method | Path | Description |
 | --- | --- | --- |
-| GET | `/api/agent/manifest` | Protocol version, auth status, model configuration status, endpoint list, and tool JSON Schema |
+| GET | `/api/agent/manifest` | Protocol version, auth status (including `agentTokenCanApprove: false` and whether `approvalToken` is configured), model configuration status, endpoint list, and tool JSON Schema |
 | GET | `/api/agent/tools` | Tool list within the caller's scopes |
 | POST | `/api/agent/tools/{name}/invoke` | Invoke a tool directly, without a model |
 | POST | `/api/agent/runs` | Start an Agent run and immediately return `202` |
@@ -313,14 +319,14 @@ curl -s http://localhost:8080/api/agent/runs/<runId> \
 
 ```bash
 curl -s http://localhost:8080/api/agent/runs/<runId>/approve \
-  -H "Authorization: Bearer $DOCKDOG_AGENT_TOKEN" \
+  -H "Authorization: Bearer $DOCKDOG_AGENT_APPROVAL_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"decisions":{"<callId>":true},"secrets":{"<callId>":{"DOCKDOG_SECRET_DB_PASSWORD":"<secret-value>"}}}'
 # HTTP/1.1 202 Accepted
 # {"run":{"id":"...","status":"queued",...}}
 ```
 
-`decisions` must cover every pending call (`true` to approve, `false` to reject), otherwise the endpoint returns `400`. If an approved call's raw arguments (kept in server process memory) contain `DOCKDOG_SECRET_*` placeholders, `secrets` must provide a non-empty value for each of them, or the endpoint also returns `400`. Secret names must match `DOCKDOG_SECRET_[A-Z0-9_]+`, each value is limited to 8192 bytes, and the request body is limited to 64 KB. Rejected calls need no secrets. Secret values are substituted into the raw arguments in memory right before execution; they are never persisted or sent to the model. After approval the run returns to `queued`; keep polling `GET /api/agent/runs/<runId>` for the result. A run that is not awaiting approval returns `409`; if a process restart invalidated the approval, the response is `409` with `"expired": true` and the task must be started again.
+`decisions` must cover every pending call (`true` to approve, `false` to reject), otherwise the endpoint returns `400`. If an approved call's raw arguments (kept in server process memory) contain `DOCKDOG_SECRET_*` placeholders, `secrets` must provide a non-empty value for each of them, or the endpoint also returns `400`. Secret names must match `DOCKDOG_SECRET_[A-Z0-9_]+`, each value is limited to 8192 bytes, and the request body is limited to 64 KB. Rejected calls need no secrets. Secret values are substituted into the raw arguments in memory right before execution; they are never persisted or sent to the model. After approval the run returns to `queued`; keep polling `GET /api/agent/runs/<runId>` for the result. A run that is not awaiting approval returns `409`; if a process restart invalidated the approval, the response is `409` with `"expired": true` and the task must be started again. Approvals are only accepted from a browser session cookie or `DOCKDOG_AGENT_APPROVAL_TOKEN`; calling this endpoint with `DOCKDOG_AGENT_TOKEN` returns `403` with `"approvalRequired": true`.
 
 ### 7. Review session history
 

@@ -17,6 +17,12 @@ func beginComposeDeployment(req composeRequest) (int, map[string]any) {
 	if err != nil {
 		return http.StatusBadRequest, map[string]any{"error": err.Error()}
 	}
+	if req.EnforceSafety && len(result.SafetyIssues) > 0 {
+		return http.StatusUnprocessableEntity, map[string]any{
+			"error":        "配置包含高风险设置，服务端拒绝通过 Agent 部署；请让用户在 Compose 编辑器中手动检查并部署: " + strings.Join(result.SafetyIssues, "; "),
+			"safetyIssues": result.SafetyIssues,
+		}
+	}
 	if len(result.PortConflicts) > 0 {
 		return http.StatusConflict, map[string]any{"error": "端口已被占用: " + strings.Join(result.PortConflicts, ", ")}
 	}

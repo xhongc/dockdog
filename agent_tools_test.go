@@ -117,3 +117,54 @@ func TestDeploymentWaitSeconds(t *testing.T) {
 		t.Fatalf("configured wait = %d", got)
 	}
 }
+
+func TestNormalizedSafetyIssues(t *testing.T) {
+	risky := []byte(`{"services":{"zeta":{
+		"privileged":true,"network_mode":"host","pid":"host","ipc":"host","uts":"host","userns_mode":"host","cgroup":"host",
+		"cap_add":["ALL","CAP_SYS_ADMIN","SYS_MODULE","SYS_PTRACE","SYS_RAWIO","DAC_READ_SEARCH","NET_ADMIN"],
+		"security_opt":["apparmor:unconfined","seccomp=unconfined","label:disable","no-new-privileges:true"],
+		"devices":[{"source":"/dev/sda","target":"/dev/sda"}],
+		"volumes":[
+			{"type":"bind","source":"/var/run/docker.sock","target":"/var/run/docker.sock"},
+			{"type":"bind","source":"/run/podman/podman.sock","target":"/run/podman/podman.sock"},
+			{"type":"bind","source":"/run/containerd/containerd.sock","target":"/run/containerd/containerd.sock"},
+			{"type":"bind","source":"/volume1/docker/data","target":"/data"}
+		]}, "alpha":{"image":"nginx","network_mode":"bridge","cap_add":["NET_ADMIN"],"security_opt":["no-new-privileges:true"],"volumes":[{"type":"volume","source":"data","target":"/data"}]}}}`)
+	issues, err := normalizedSafetyIssues(risky)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(issues, "\n")
+	for _, want := range []string{
+		"zeta: 启用了 privileged", "zeta: network_mode 使用 host", "zeta: pid 使用 host", "zeta: ipc 使用 host",
+		"zeta: uts 使用 host", "zeta: userns_mode 使用 host", "zeta: cgroup 使用 host",
+		"cap_add 添加了危险权限 ALL", "cap_add 添加了危险权限 SYS_ADMIN", "cap_add 添加了危险权限 SYS_MODULE",
+		"cap_add 添加了危险权限 SYS_PTRACE", "cap_add 添加了危险权限 SYS_RAWIO", "cap_add 添加了危险权限 DAC_READ_SEARCH",
+		"security_opt 关闭了安全隔离 (apparmor:unconfined)", "security_opt 关闭了安全隔离 (seccomp=unconfined)",
+		"security_opt 关闭了安全隔离 (label:disable)", "zeta: 映射了宿主机设备",
+		"/var/run/docker.sock", "/run/podman/podman.sock", "/run/containerd/containerd.sock",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing issue %q in:\n%s", want, joined)
+		}
+	}
+	for _, unwanted := range []string{"NET_ADMIN", "no-new-privileges", "/volume1/docker/data", "alpha:"} {
+		if strings.Contains(joined, unwanted) {
+			t.Errorf("unexpected issue containing %q in:\n%s", unwanted, joined)
+		}
+	}
+	if !slices.IsSorted(issues) {
+		t.Errorf("issues are not sorted: %v", issues)
+	}
+
+	safe := []byte(`{"services":{"web":{"image":"nginx","ports":[{"published":"8080","target":80,"protocol":"tcp"}],
+		"cap_add":["NET_BIND_SERVICE"],"security_opt":["no-new-privileges:true"],
+		"volumes":[{"type":"bind","source":"/volume1/docker/web","target":"/usr/share/nginx/html"},{"type":"volume","source":"docker.sock","target":"/x"}]}}}`)
+	issues, err = normalizedSafetyIssues(safe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(issues) != 0 {
+		t.Fatalf("safe config reported issues: %v", issues)
+	}
+}

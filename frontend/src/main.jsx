@@ -489,9 +489,11 @@ function DeployPage({ initial, close, done }) {
       const config = { name, yaml, environment, override }
       const preflight = await api('/api/compose/preflight', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config) })
       if (preflight.portConflicts?.length) throw new Error(`端口已被占用：${preflight.portConflicts.join(', ')}`)
-      const reasons = [...(preflight.projectExists ? [`替换已保存项目 ${name}`] : []), ...(preflight.bindMounts?.length ? [`允许宿主机目录挂载：\n${preflight.bindMounts.join('\n')}`] : [])]
-      const confirm = preflight.requiresConfirmation && window.confirm(`${reasons.join('\n\n')}\n\n确认继续部署？`)
-      if (preflight.requiresConfirmation && !confirm) { setSaving(false); return }
+      const safety = preflight.safetyIssues?.length ? [`安全提示（不会阻止手动部署）：\n${preflight.safetyIssues.join('\n')}`] : []
+      const reasons = [...(preflight.projectExists ? [`替换已保存项目 ${name}`] : []), ...(preflight.bindMounts?.length ? [`允许宿主机目录挂载：\n${preflight.bindMounts.join('\n')}`] : []), ...safety]
+      const needsConfirm = preflight.requiresConfirmation || safety.length > 0
+      const confirm = needsConfirm && window.confirm(`${reasons.join('\n\n')}\n\n确认继续部署？`)
+      if (needsConfirm && !confirm) { setSaving(false); return }
       const result = await api('/api/compose', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...config, replace: preflight.projectExists, confirm }) })
       setJob({ ...result, id: result.id || result.jobId })
     } catch (e) { setSaving(false); setError(e.message) }

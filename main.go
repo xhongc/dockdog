@@ -56,6 +56,11 @@ type composeRequest struct {
 	Override    string `json:"override"`
 	Replace     bool   `json:"replace"`
 	Confirm     bool   `json:"confirm"`
+	// EnforceSafety makes beginComposeDeployment refuse Compose files that hand
+	// a container control over the host. It is only set for Agent tool calls
+	// (never decoded from JSON), so manual deployments in the Compose editor
+	// keep their full capabilities; the editor only sees safetyIssues as advice.
+	EnforceSafety bool `json:"-"`
 }
 
 type composePreflight struct {
@@ -64,6 +69,7 @@ type composePreflight struct {
 	RequiresConfirmation bool     `json:"requiresConfirmation"`
 	BindMounts           []string `json:"bindMounts,omitempty"`
 	PortConflicts        []string `json:"portConflicts,omitempty"`
+	SafetyIssues         []string `json:"safetyIssues,omitempty"`
 }
 
 type project struct {
@@ -1249,13 +1255,105 @@ func buildComposePreflight(name, content string, config ...string) (composePrefl
 	if err != nil {
 		return composePreflight{}, fmt.Errorf("读取挂载配置失败: %w", err)
 	}
+	safetyIssues, err := normalizedSafetyIssues(normalized)
+	if err != nil {
+		return composePreflight{}, fmt.Errorf("检查配置安全项失败: %w", err)
+	}
 	return composePreflight{
 		Valid:                len(conflicts) == 0,
 		ProjectExists:        projectExists,
 		RequiresConfirmation: projectExists || len(bindMounts) > 0,
 		BindMounts:           bindMounts,
 		PortConflicts:        conflicts,
+		SafetyIssues:         safetyIssues,
 	}, nil
+}
+
+// normalizedSafetyIssues reports Compose settings that hand a container control
+// over the host: privileged mode, host namespaces, dangerous capabilities,
+// disabled security profiles, host devices, or a mounted container runtime
+// socket. The YAML is normalized by `docker compose config` first, so merged
+// overrides, anchors, and short syntax are already expanded.
+func normalizedSafetyIssues(composeJSON []byte) ([]string, error) {
+	var config struct {
+		Services map[string]struct {
+			Privileged  bool              `json:"privileged"`
+			NetworkMode string            `json:"network_mode"`
+			PID         string            `json:"pid"`
+			IPC         string            `json:"ipc"`
+			UTS         string            `json:"uts"`
+			UserNSMode  string            `json:"userns_mode"`
+			Cgroup      string            `json:"cgroup"`
+			CapAdd      []string          `json:"cap_add"`
+			SecurityOpt []string          `json:"security_opt"`
+			Devices     []json.RawMessage `json:"devices"`
+			Volumes     []struct {
+				Type   string `json:"type"`
+				Source string `json:"source"`
+			} `json:"volumes"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(composeJSON, &config); err != nil {
+		return nil, err
+	}
+	dangerousCapabilities := map[string]bool{
+		"ALL": true, "SYS_ADMIN": true, "SYS_MODULE": true, "SYS_PTRACE": true, "SYS_RAWIO": true, "DAC_READ_SEARCH": true,
+	}
+	runtimeSockets := map[string]bool{"docker.sock": true, "podman.sock": true, "containerd.sock": true}
+	services := make([]string, 0, len(config.Services))
+	for name := range config.Services {
+		services = append(services, name)
+	}
+	slices.Sort(services)
+	issues := map[string]bool{}
+	for _, name := range services {
+		service := config.Services[name]
+		if service.Privileged {
+			issues[name+": 启用了 privileged 特权模式"] = true
+		}
+		for _, mode := range []struct{ key, value string }{
+			{"network_mode", service.NetworkMode}, {"pid", service.PID}, {"ipc", service.IPC},
+			{"uts", service.UTS}, {"userns_mode", service.UserNSMode}, {"cgroup", service.Cgroup},
+		} {
+			if strings.EqualFold(strings.TrimSpace(mode.value), "host") {
+				issues[fmt.Sprintf("%s: %s 使用 host 命名空间", name, mode.key)] = true
+			}
+		}
+		for _, capability := range service.CapAdd {
+			normalized := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(capability)), "CAP_")
+			if dangerousCapabilities[normalized] {
+				issues[fmt.Sprintf("%s: cap_add 添加了危险权限 %s", name, normalized)] = true
+			}
+		}
+		for _, option := range service.SecurityOpt {
+			lowered := strings.ToLower(strings.TrimSpace(option))
+			if strings.Contains(lowered, "unconfined") || strings.Contains(lowered, "label:disable") || strings.Contains(lowered, "label=disable") {
+				issues[fmt.Sprintf("%s: security_opt 关闭了安全隔离 (%s)", name, strings.TrimSpace(option))] = true
+			}
+		}
+		if len(service.Devices) > 0 {
+			issues[name+": 映射了宿主机设备 (devices)"] = true
+		}
+		for _, volume := range service.Volumes {
+			if volume.Type == "volume" {
+				continue
+			}
+			source := strings.TrimSpace(volume.Source)
+			if source == "" {
+				continue
+			}
+			cleaned := filepath.Clean(source)
+			if runtimeSockets[filepath.Base(cleaned)] {
+				issues[fmt.Sprintf("%s: 挂载了容器运行时套接字 %s", name, cleaned)] = true
+			}
+		}
+	}
+	result := make([]string, 0, len(issues))
+	for issue := range issues {
+		result = append(result, issue)
+	}
+	slices.Sort(result)
+	return result, nil
 }
 
 func normalizedBindMounts(composeJSON []byte) ([]string, error) {

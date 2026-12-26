@@ -63,21 +63,22 @@ func currentAgentRuntime() (*agentlib.Runtime, error) {
 }
 
 // agentPrincipal is the authenticated caller of an agent endpoint. Browser
-// sessions get every scope; a bearer token gets operator scopes (read, operate,
-// deploy) but cannot call non-agent administration endpoints.
+// sessions get every scope and may approve pending calls. DOCKDOG_AGENT_TOKEN
+// gets operator scopes (read, operate, deploy) for /api/agent/* but cannot
+// approve. DOCKDOG_AGENT_APPROVAL_TOKEN is an optional separate credential that
+// can only read runs and submit approvals, so an external Agent holding the
+// agent token can never approve its own high-risk calls.
 type agentPrincipal struct {
-	Name   string
-	Scopes []agentlib.Scope
-	Bearer bool
+	Name         string
+	Scopes       []agentlib.Scope
+	Bearer       bool
+	CanApprove   bool
+	ApprovalOnly bool
 }
 
 func currentAgentPrincipal(r *http.Request) (agentPrincipal, bool) {
 	if authenticated(r) {
-		return agentPrincipal{Name: "browser-session", Scopes: agentlib.AllScopes()}, true
-	}
-	configured := strings.TrimSpace(os.Getenv("DOCKDOG_AGENT_TOKEN"))
-	if configured == "" {
-		return agentPrincipal{}, false
+		return agentPrincipal{Name: "browser-session", Scopes: agentlib.AllScopes(), CanApprove: true}, true
 	}
 	header := strings.TrimSpace(r.Header.Get("Authorization"))
 	scheme, value, found := strings.Cut(header, " ")
@@ -85,10 +86,20 @@ func currentAgentPrincipal(r *http.Request) (agentPrincipal, bool) {
 		return agentPrincipal{}, false
 	}
 	value = strings.TrimSpace(value)
-	if len(value) != len(configured) || subtle.ConstantTimeCompare([]byte(value), []byte(configured)) != 1 {
-		return agentPrincipal{}, false
+	// The agent token is checked first: if both variables hold the same value,
+	// the caller only gets the agent token's rights and still cannot approve.
+	if bearerTokenMatches(value, os.Getenv("DOCKDOG_AGENT_TOKEN")) {
+		return agentPrincipal{Name: "agent-token", Scopes: agentlib.AllScopes(), Bearer: true}, true
 	}
-	return agentPrincipal{Name: "agent-token", Scopes: agentlib.AllScopes(), Bearer: true}, true
+	if bearerTokenMatches(value, os.Getenv("DOCKDOG_AGENT_APPROVAL_TOKEN")) {
+		return agentPrincipal{Name: "approval-token", Scopes: []agentlib.Scope{agentlib.ScopeRead}, Bearer: true, CanApprove: true, ApprovalOnly: true}, true
+	}
+	return agentPrincipal{}, false
+}
+
+func bearerTokenMatches(value, configured string) bool {
+	configured = strings.TrimSpace(configured)
+	return configured != "" && len(value) == len(configured) && subtle.ConstantTimeCompare([]byte(value), []byte(configured)) == 1
 }
 
 func principalHasScope(principal agentPrincipal, scope agentlib.Scope) bool {
@@ -144,6 +155,15 @@ func validateApprovalSecrets(secrets map[string]map[string]string) error {
 	return nil
 }
 
+// approvalTokenRoute lists the endpoints available to DOCKDOG_AGENT_APPROVAL_TOKEN:
+// viewing runs and deciding pending approvals, nothing that starts work.
+func approvalTokenRoute(path, method string) bool {
+	if method == http.MethodGet {
+		return path == "/agent/manifest" || path == "/agent/runs" || (strings.HasPrefix(path, "/agent/runs/") && strings.Count(path, "/") == 3)
+	}
+	return method == http.MethodPost && strings.HasPrefix(path, "/agent/runs/") && strings.HasSuffix(path, "/approve") && strings.Count(path, "/") == 4
+}
+
 // handleAgentAPI serves /api/agent/*. It returns false for unrelated paths.
 func handleAgentAPI(w http.ResponseWriter, r *http.Request, path string) bool {
 	if path != "/agent" && !strings.HasPrefix(path, "/agent/") {
@@ -159,6 +179,10 @@ func handleAgentAPI(w http.ResponseWriter, r *http.Request, path string) bool {
 	runtime, err := currentAgentRuntime()
 	if err != nil {
 		jsonResponse(w, map[string]any{"error": "初始化 Agent 运行时失败: " + err.Error()}, http.StatusInternalServerError)
+		return true
+	}
+	if principal.ApprovalOnly && !approvalTokenRoute(path, r.Method) {
+		jsonResponse(w, map[string]any{"error": "审批令牌只能查看运行记录和提交审批，不能发起运行或调用工具"}, http.StatusForbidden)
 		return true
 	}
 	registry := runtime.Registry()
@@ -182,10 +206,13 @@ func handleAgentAPI(w http.ResponseWriter, r *http.Request, path string) bool {
 			"agentProtocol": "dockdog.agent/v1",
 			"description":   "面向 NAS Docker 运维的 Agent 原生控制面：能力可发现、工具可调用、写操作需审批、执行全程审计。",
 			"auth": map[string]any{
-				"browserSession": true,
-				"bearerToken":    strings.TrimSpace(os.Getenv("DOCKDOG_AGENT_TOKEN")) != "",
-				"header":         "Authorization: Bearer <DOCKDOG_AGENT_TOKEN>",
-				"scopes":         principal.Scopes,
+				"browserSession":       true,
+				"bearerToken":          strings.TrimSpace(os.Getenv("DOCKDOG_AGENT_TOKEN")) != "",
+				"header":               "Authorization: Bearer <DOCKDOG_AGENT_TOKEN>",
+				"agentTokenCanApprove": false,
+				"approvalToken":        strings.TrimSpace(os.Getenv("DOCKDOG_AGENT_APPROVAL_TOKEN")) != "",
+				"approvalHeader":       "Authorization: Bearer <DOCKDOG_AGENT_APPROVAL_TOKEN>",
+				"scopes":               principal.Scopes,
 			},
 			"runtime": map[string]any{
 				"model":      settings.Model,
@@ -200,7 +227,7 @@ func handleAgentAPI(w http.ResponseWriter, r *http.Request, path string) bool {
 				"listRuns":       "GET /api/agent/runs?sessionId=optional&limit=30",
 				"getRun":         "GET /api/agent/runs/{id}",
 				"approveRun":     "POST /api/agent/runs/{id}/approve  body: {\"decisions\":{\"callId\":true},\"secrets\":{\"callId\":{\"DOCKDOG_SECRET_NAME\":\"value\"}}}",
-				"approvalPolicy": "Tools with risk=high pause the run and require an explicit decision before execution.",
+				"approvalPolicy": "Tools with risk=high pause the run and require an explicit decision before execution. Approval must come from a signed-in browser session or the separate DOCKDOG_AGENT_APPROVAL_TOKEN; DOCKDOG_AGENT_TOKEN cannot approve.",
 			},
 			"tools": registry.Definitions(principal.Scopes),
 		}, http.StatusOK)
@@ -321,6 +348,10 @@ func handleAgentAPI(w http.ResponseWriter, r *http.Request, path string) bool {
 			return true
 		}
 		if len(parts) == 2 && parts[1] == "approve" && r.Method == http.MethodPost {
+			if !principal.CanApprove {
+				jsonResponse(w, map[string]any{"error": "高风险操作审批只能由浏览器登录会话或独立的审批令牌（DOCKDOG_AGENT_APPROVAL_TOKEN）完成；Agent Bearer Token 不能自行批准", "approvalRequired": true}, http.StatusForbidden)
+				return true
+			}
 			var request struct {
 				Decisions map[string]bool              `json:"decisions"`
 				Secrets   map[string]map[string]string `json:"secrets"`

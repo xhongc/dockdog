@@ -343,7 +343,7 @@ func agentTools() []agentlib.Tool {
 		},
 		{
 			Name: "preflight_compose", Title: "预检 Compose 配置",
-			Description: "校验 Compose、.env 与 override，检查端口冲突和宿主机目录挂载。部署前必须调用，不修改系统。",
+			Description: "校验 Compose、.env 与 override，检查端口冲突、宿主机目录挂载，以及会被服务端拒绝的高风险设置（safetyIssues：privileged、host 网络/命名空间、危险 cap_add/security_opt、设备映射、挂载容器运行时套接字）。部署前必须调用，不修改系统。",
 			Risk:        agentlib.RiskLow, Scope: agentlib.ScopeRead,
 			Parameters: agentlib.Object(map[string]any{
 				"name":        agentlib.BoundedStringProp("项目名称，小写字母、数字、连字符或下划线", 1, 63),
@@ -368,7 +368,7 @@ func agentTools() []agentlib.Tool {
 		},
 		{
 			Name: "deploy_project", Title: "部署 Compose 项目",
-			Description: "启动一个新的 Compose 部署任务并等待其完成（默认最多 180 秒）：成功时返回部署状态和访问地址 accessUrls，失败时返回失败原因和日志末尾；若仍在进行会返回 pending:true 与 jobId，可稍后用 get_job 查询。若项目已存在，需要把 replace 设为 true。此操作会暂停并等待用户审批。不要提交真实密码，在需要密码或密钥的位置写 DOCKDOG_SECRET_<大写名称> 占位符，用户在审批卡片中填写，你永远看不到真实值。",
+			Description: "启动一个新的 Compose 部署任务并等待其完成（默认最多 180 秒）：成功时返回部署状态和访问地址 accessUrls，失败时返回失败原因和日志末尾；若仍在进行会返回 pending:true 与 jobId，可稍后用 get_job 查询。若项目已存在，需要把 replace 设为 true。服务端会直接拒绝 privileged、host 网络/命名空间、危险 cap_add（如 ALL、SYS_ADMIN、SYS_PTRACE）、关闭安全隔离的 security_opt、设备映射和挂载容器运行时套接字等高风险配置（返回 error 和 safetyIssues），遇到这类需求请告知用户改用 Compose 编辑器手动部署。此操作会暂停并等待用户审批。不要提交真实密码，在需要密码或密钥的位置写 DOCKDOG_SECRET_<大写名称> 占位符，用户在审批卡片中填写，你永远看不到真实值。",
 			Risk:        agentlib.RiskHigh, Scope: agentlib.ScopeDeploy,
 			Parameters: agentlib.Object(map[string]any{
 				"name":        agentlib.BoundedStringProp("项目名称，小写字母、数字、连字符或下划线", 1, 63),
@@ -385,6 +385,9 @@ func agentTools() []agentlib.Tool {
 				result, err := buildComposePreflight(request.Name, request.YAML, request.Environment, request.Override)
 				if err != nil {
 					return nil, err
+				}
+				if len(result.SafetyIssues) > 0 {
+					return nil, fmt.Errorf("配置包含 Agent 不允许部署的高风险设置: %s。请修改 Compose 去掉这些设置后重试；如果用户确实需要，请告知用户在 Compose 编辑器中手动部署", strings.Join(result.SafetyIssues, "; "))
 				}
 				if len(result.PortConflicts) > 0 {
 					return nil, fmt.Errorf("端口已被占用: %s", strings.Join(result.PortConflicts, ", "))
@@ -524,7 +527,7 @@ func composeRequestFromArgs(raw json.RawMessage) (composeRequest, error) {
 	request := composeRequest{
 		Name: argString(args, "name"), YAML: argRawString(args, "yaml"),
 		Environment: argRawString(args, "environment"), Override: argRawString(args, "override"),
-		Replace: argBool(args, "replace"), Confirm: true,
+		Replace: argBool(args, "replace"), Confirm: true, EnforceSafety: true,
 	}
 	if !validProjectName(request.Name) {
 		return composeRequest{}, fmt.Errorf("项目名称无效：只能使用小写字母、数字、连字符和下划线")

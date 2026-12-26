@@ -160,7 +160,8 @@ function Capabilities({ manifest, tab, setTab, history, currentSessionId, onOpen
         <details className="aw-connect">
           <summary><Terminal size={14}/>外部 Agent 接入</summary>
           <p>协议 <code>{manifest.agentProtocol}</code>，使用 <code>Authorization: Bearer &lt;DOCKDOG_AGENT_TOKEN&gt;</code> 调用，仅可访问 <code>/api/agent/*</code>。</p>
-          <p>{manifest.auth?.bearerToken ? '服务端已配置访问令牌。' : '服务端尚未配置 DOCKDOG_AGENT_TOKEN，目前只有浏览器登录会话可以访问。'}</p>
+          <p>{manifest.auth?.bearerToken ? '服务端已配置访问令牌。' : '服务端尚未配置 DOCKDOG_AGENT_TOKEN，目前只有浏览器登录会话可以访问。'} 访问令牌可以发起运行和调用工具，但不能自行审批：<code>/api/agent/runs/&#123;id&#125;/approve</code> 会返回 <code>403</code>。</p>
+          <p>审批必须由已登录的浏览器会话，或单独配置的 <code>DOCKDOG_AGENT_APPROVAL_TOKEN</code> 完成（该令牌只能查看运行记录和提交审批）。{manifest.auth?.approvalToken ? '服务端已配置审批令牌。' : '服务端尚未配置审批令牌。'}</p>
           <ul>{Object.entries(manifest.endpoints || {}).map(([key, value]) => <li key={key}><code>{value}</code></li>)}</ul>
         </details>
       </>}

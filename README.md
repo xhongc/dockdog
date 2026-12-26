@@ -28,7 +28,7 @@
 - 定时镜像更新、容器重启、Docker 数据卷备份和目录备份
 - Agent Native 控制面：14 个受控工具覆盖状态查询、容器与项目操作、Compose 预检和部署
 - 模型通过 OpenAI 兼容 function calling 编排工具，高风险写操作必须经人工审批，参数自动脱敏并记录运行审计
-- 开放 `/api/agent/*` 接口，支持浏览器会话或 `DOCKDOG_AGENT_TOKEN` Bearer Token，供外部 Agent 直接发现和调用能力
+- 开放 `/api/agent/*` 接口，支持浏览器会话、`DOCKDOG_AGENT_TOKEN`（发现与调用能力，不能审批）或 `DOCKDOG_AGENT_APPROVAL_TOKEN`（仅查看与审批）Bearer Token，供外部 Agent 直接发现和调用能力
 - 默认首页为 Agent 工作台，同时保留应用导航与全部传统管理页面
 - 应用导航页，可集中保存 NAS 服务入口
 
@@ -49,6 +49,7 @@ services:
       DOCKDOG_AI_BASE_URL: ${DOCKDOG_AI_BASE_URL:-}
       DOCKDOG_AI_API_KEY: ${DOCKDOG_AI_API_KEY:-}
       DOCKDOG_AGENT_TOKEN: ${DOCKDOG_AGENT_TOKEN:-}
+      DOCKDOG_AGENT_APPROVAL_TOKEN: ${DOCKDOG_AGENT_APPROVAL_TOKEN:-}
       DOCKDOG_DATA_DIR: /data
       DOCKDOG_STORAGE_PATH: /data
     ports:
@@ -114,7 +115,8 @@ GHCR 发布使用仓库自带的 `GITHUB_TOKEN`，无需配置额外 Secret。�
 | `DOCKDOG_AI_MODEL` | 首次启动时使用的 Agent 模型名称 |
 | `DOCKDOG_AI_BASE_URL` | OpenAI 兼容 API 地址 |
 | `DOCKDOG_AI_API_KEY` | Agent 服务端 API Key，不会显示在页面中 |
-| `DOCKDOG_AGENT_TOKEN` | 外部 Agent 调用 `/api/agent/*` 的 Bearer Token；留空时只有已登录的浏览器会话可以访问 |
+| `DOCKDOG_AGENT_TOKEN` | 外部 Agent 调用 `/api/agent/*` 的 Bearer Token，可发起运行和调用工具但不能审批；留空时只有已登录的浏览器会话可以访问 |
+| `DOCKDOG_AGENT_APPROVAL_TOKEN` | 可选的独立审批令牌：只能查看运行记录和提交审批，不能发起运行或调用工具；请使用与 `DOCKDOG_AGENT_TOKEN` 不同的随机值 |
 | `DOCKDOG_AGENT_DEPLOY_WAIT_SECONDS` | `deploy_project` 等待部署完成的秒数，默认 `180`，限制在 10–600 |
 
 Agent 示例：
@@ -124,7 +126,8 @@ DOCKDOG_PASSWORD='change-this-password' \
 DOCKDOG_AI_MODEL=gpt-4o-mini \
 DOCKDOG_AI_BASE_URL=https://api.openai.com/v1 \
 DOCKDOG_AI_API_KEY='your-api-key' \
-DOCKDOG_AGENT_TOKEN='another-long-random-token' \
+DOCKDOG_AGENT_TOKEN='agent-long-random-token' \
+DOCKDOG_AGENT_APPROVAL_TOKEN='approval-long-random-token' \
 docker compose up --build
 ```
 
@@ -184,6 +187,8 @@ Dockdog 现在首先是一个可被模型和外部 Agent 驱动的 NAS Docker �
 ### 审批与安全语义
 
 - 高风险工具（`risk=high`）不能由模型直接执行；HTTP 直接调用时必须显式带上 `"approved": true`，或在运行中经过人工审批。
+- 审批权与发起权隔离：`DOCKDOG_AGENT_TOKEN` 可以发起运行和调用工具，但不能审批，`POST /api/agent/runs/{id}/approve` 会返回 `403` 并带 `"approvalRequired": true`；只有已登录的浏览器会话或独立配置的 `DOCKDOG_AGENT_APPROVAL_TOKEN` 可以审批，后者只能调用 `GET /api/agent/manifest`、`GET /api/agent/runs`、`GET /api/agent/runs/{id}` 和 `POST /api/agent/runs/{id}/approve`，不能发起运行或调用工具。两个环境变量取值相同时只按 `DOCKDOG_AGENT_TOKEN` 处理，仍然不能审批。
+- 危险 Compose 配置硬拦截：Agent 的 `preflight_compose` 与 `deploy_project` 在服务端预检时解析归一化后的配置（覆盖 override、锚点和短语法），检查 `privileged`、`network_mode` / `pid` / `ipc` / `uts` / `userns_mode` / `cgroup` 使用 `host`、危险 `cap_add`（`ALL`、`SYS_ADMIN`、`SYS_MODULE`、`SYS_PTRACE`、`SYS_RAWIO`、`DAC_READ_SEARCH`）、`security_opt` 含 `unconfined` 或 `label:disable`、`devices` 设备映射，以及挂载 `docker.sock` / `podman.sock` / `containerd.sock`。命中时 `preflight_compose` 返回 `safetyIssues`，`deploy_project` 直接返回错误供模型修正（`beginComposeDeployment` 返回 `422` 与 `safetyIssues`），不会进入审批或部署。手动在 Compose 编辑器部署不受限制：`/api/compose` 不强制拦截，`/api/compose/preflight` 只返回 `safetyIssues`，部署前以确认提示告知。
 - 工具参数在写入运行记录、步骤和消息前统一脱敏：`password`、`apiKey`、`token` 等键的值，以及 `.env` 和 Compose 中的密码类变量，都会替换为 `[已隐藏]`；唯一的例外是 `DOCKDOG_SECRET_<大写名称>` 占位符，它会原样保留，用于告诉审批卡片需要收集哪些密钥。
 - 待审批调用的原始参数只存在于 `Runtime` 内存中；`agent_runs`、步骤和消息里只有脱敏后的参数。审批时用户在浏览器中填写的密钥值同样只在进程内存中用于本次执行：不写入数据库、不进入消息和步骤、不发送给模型，执行结束后即丢弃。
 - 进程重启后旧的待审批请求失效（`Approve` 返回 `409` 且带 `"expired": true`）；启动时 `FailInterrupted` 会把未结束的运行标记为 `failed`，不会留下永远“执行中”的记录。
@@ -205,8 +210,8 @@ Dockdog 现在首先是一个可被模型和外部 Agent 驱动的 NAS Docker �
 | `list_ports` | 查看端口占用与预约 | 低 | read |
 | `list_automation` | 列出自动化任务与备份计划 | 低 | read |
 | `get_job` | 查询后台任务进度；已完成的部署任务附带访问地址 | 低 | read |
-| `preflight_compose` | 校验 Compose、`.env`、override、端口与挂载，不修改系统 | 低 | read |
-| `deploy_project` | 启动 Compose 部署任务并等待完成（默认 180 秒），返回部署状态和访问地址 `accessUrls`；可替换已有项目 | 高（需审批） | deploy |
+| `preflight_compose` | 校验 Compose、`.env`、override、端口与挂载，并返回 Agent 不允许部署的高风险设置 `safetyIssues`；不修改系统 | 低 | read |
+| `deploy_project` | 启动 Compose 部署任务并等待完成（默认 180 秒），返回部署状态和访问地址 `accessUrls`；含危险设置时直接拒绝（错误中含 `safetyIssues`）；可替换已有项目 | 高（需审批） | deploy |
 | `manage_project` | 启动、停止、重启、更新、回滚项目 | 高（需审批） | operate |
 | `manage_container` | 启动、停止、重启、暂停、继续、强制终止、删除容器 | 高（需审批） | operate |
 
@@ -227,14 +232,15 @@ Dockdog 现在首先是一个可被模型和外部 Agent 驱动的 NAS Docker �
 
 所有 `/api/agent/*` 接口返回 JSON 并带 `Cache-Control: no-store`。鉴权方式二选一：
 
-- 浏览器登录后的会话 Cookie（拥有全部 scope）。
-- `Authorization: Bearer <DOCKDOG_AGENT_TOKEN>`：仅对 `/api/agent/*` 生效，scope 为 read / operate / deploy，不能访问其他管理接口。
+- 浏览器登录后的会话 Cookie（拥有全部 scope，可以审批）。
+- `Authorization: Bearer <DOCKDOG_AGENT_TOKEN>`：仅对 `/api/agent/*` 生效，scope 为 read / operate / deploy，不能访问其他管理接口，也不能审批（`/approve` 返回 `403` 和 `"approvalRequired": true`）。
+- `Authorization: Bearer <DOCKDOG_AGENT_APPROVAL_TOKEN>`（可选）：只能查看 manifest、运行列表与单个运行，以及提交审批；不能发起运行、调用工具或访问其他接口（返回 `403`）。
 
-未提供或凭据错误返回 `401`，并附带 `WWW-Authenticate: Bearer realm="dockdog-agent"`。`DOCKDOG_AGENT_TOKEN` 为空时只能通过浏览器会话访问。请使用足够长的随机值并妥善保管。
+未提供或凭据错误返回 `401`，并附带 `WWW-Authenticate: Bearer realm="dockdog-agent"`。`DOCKDOG_AGENT_TOKEN` 为空时只能通过浏览器会话访问；未配置 `DOCKDOG_AGENT_APPROVAL_TOKEN` 时只有浏览器会话可以审批。请为两个令牌使用不同的足够长的随机值并妥善保管；如果填成相同的值，服务端只授予 Agent 令牌权限，仍然不能审批。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/agent/manifest` | 协议版本、鉴权状态、模型配置状态、端点说明和工具 JSON Schema |
+| GET | `/api/agent/manifest` | 协议版本、鉴权状态（含 `agentTokenCanApprove: false` 与是否配置 `approvalToken`）、模型配置状态、端点说明和工具 JSON Schema |
 | GET | `/api/agent/tools` | 工具列表（当前凭据 scope 内） |
 | POST | `/api/agent/tools/{name}/invoke` | 直接调用一个工具，不经过模型 |
 | POST | `/api/agent/runs` | 发起一次 Agent 运行，立即返回 `202` |
@@ -315,14 +321,14 @@ curl -s http://localhost:8080/api/agent/runs/<runId> \
 
 ```bash
 curl -s http://localhost:8080/api/agent/runs/<runId>/approve \
-  -H "Authorization: Bearer $DOCKDOG_AGENT_TOKEN" \
+  -H "Authorization: Bearer $DOCKDOG_AGENT_APPROVAL_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"decisions":{"<callId>":true},"secrets":{"<callId>":{"DOCKDOG_SECRET_DB_PASSWORD":"<secret-value>"}}}'
 # HTTP/1.1 202 Accepted
 # {"run":{"id":"...","status":"queued",...}}
 ```
 
-`decisions` 必须覆盖本次所有待审批调用（`true` 批准，`false` 拒绝），否则返回 `400`。被批准调用的参数（原始参数保存在服务进程内存中）如果含有 `DOCKDOG_SECRET_*` 占位符，`secrets` 必须为每个占位符提供非空值，缺失或为空同样返回 `400`；密钥名称只能是 `DOCKDOG_SECRET_[A-Z0-9_]+`，单个值最长 8192 字节，请求体上限 64 KB。被拒绝的调用不需要提供密钥。密钥只在内存中替换进原始参数后执行，不写入记录，也不会发给模型。批准后运行重新进入 `queued`，继续轮询 `GET /api/agent/runs/<runId>` 获取执行结果。运行不在等待审批时返回 `409`；进程重启导致审批失效时返回 `409` 且带 `"expired": true`，需要重新发起任务。
+`decisions` 必须覆盖本次所有待审批调用（`true` 批准，`false` 拒绝），否则返回 `400`。被批准调用的参数（原始参数保存在服务进程内存中）如果含有 `DOCKDOG_SECRET_*` 占位符，`secrets` 必须为每个占位符提供非空值，缺失或为空同样返回 `400`；密钥名称只能是 `DOCKDOG_SECRET_[A-Z0-9_]+`，单个值最长 8192 字节，请求体上限 64 KB。被拒绝的调用不需要提供密钥。密钥只在内存中替换进原始参数后执行，不写入记录，也不会发给模型。批准后运行重新进入 `queued`，继续轮询 `GET /api/agent/runs/<runId>` 获取执行结果。运行不在等待审批时返回 `409`；进程重启导致审批失效时返回 `409` 且带 `"expired": true`，需要重新发起任务。审批只能使用浏览器会话 Cookie 或 `DOCKDOG_AGENT_APPROVAL_TOKEN`；用 `DOCKDOG_AGENT_TOKEN` 调用该接口会返回 `403` 和 `"approvalRequired": true`。
 
 ### 7. 查看会话历史
 
