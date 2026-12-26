@@ -666,8 +666,9 @@ func listContainers() ([]container, error) {
 	return items, nil
 }
 
-func containerStats() (map[string]resourceStat, error) {
-	out, err := docker("stats", "--no-stream", "--format", "{{json .}}")
+func containerStats(ids ...string) (map[string]resourceStat, error) {
+	args := append([]string{"stats", "--no-stream", "--format", "{{json .}}"}, ids...)
+	out, err := docker(args...)
 	if err != nil {
 		return nil, err
 	}

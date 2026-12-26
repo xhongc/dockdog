@@ -6,7 +6,67 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	agentlib "dockdog/internal/agent"
 )
+
+func TestAgentListJobs(t *testing.T) {
+	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
+	db, err := database()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, item := range []job{
+		{ID: "older", Project: "app", Status: "failed"},
+		{ID: "latest", Project: "app", Status: "failed", Logs: "details"},
+		{ID: "other-status", Project: "app", Status: "succeeded"},
+		{ID: "other-project", Project: "other", Status: "failed"},
+	} {
+		item.Kind = "compose-deploy"
+		item.CreatedAt = time.Unix(int64(index+1), 0)
+		item.UpdatedAt = item.CreatedAt
+		if err := insertJob(db, &item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registry := agentlib.NewRegistry()
+	registry.MustRegister(agentTools()...)
+	result, err := registry.Execute(context.Background(), "list_jobs", json.RawMessage(`{"project":"app","status":"failed","limit":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := result.(map[string]any)["jobs"].([]job)
+	if len(items) != 1 || items[0].ID != "latest" || items[0].Logs != "" {
+		t.Fatalf("expected newest matching job summary, got %+v", items)
+	}
+}
+
+func TestAgentReadToolsAndBackupFilter(t *testing.T) {
+	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
+	registry := agentlib.NewRegistry()
+	registry.MustRegister(agentTools()...)
+	for _, name := range []string{"get_container_stats", "get_resource_details", "list_backups"} {
+		tool, ok := registry.Get(name)
+		if !ok || tool.Scope != agentlib.ScopeRead || tool.Risk != agentlib.RiskLow {
+			t.Fatalf("%s is missing or not classified as low-risk read", name)
+		}
+	}
+	for index, volume := range []string{"app-data", "app-data", "other-data"} {
+		item := volumeBackup{ID: string(rune('a' + index)), Kind: "volume", Volume: volume, CreatedAt: time.Unix(int64(index+1), 0)}
+		if err := insertVolumeBackup(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := registry.Execute(context.Background(), "list_backups", json.RawMessage(`{"target":"app-data","limit":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := result.(map[string]any)["backups"].([]volumeBackup)
+	if len(items) != 1 || items[0].ID != "b" {
+		t.Fatalf("expected newest matching backup, got %+v", items)
+	}
+}
 
 func TestURLHostFrom(t *testing.T) {
 	cases := map[string]string{

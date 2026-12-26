@@ -169,6 +169,25 @@ func agentTools() []agentlib.Tool {
 			},
 		},
 		{
+			Name: "get_container_stats", Title: "查看容器资源用量",
+			Description: "读取运行中容器的 CPU、内存用量和内存上限。省略容器时返回全部运行中容器的指标。",
+			Risk:        agentlib.RiskLow, Scope: agentlib.ScopeRead,
+			Parameters: agentlib.Object(map[string]any{
+				"container": agentlib.BoundedStringProp("容器 ID、名称或 ID 前缀", 1, 128),
+			}),
+			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				args, _ := argMap(raw)
+				if reference := argString(args, "container"); reference != "" {
+					id, err := resolveContainerRef(reference)
+					if err != nil {
+						return nil, err
+					}
+					return containerStats(id)
+				}
+				return containerStats()
+			},
+		},
+		{
 			Name: "get_container_logs", Title: "读取容器日志",
 			Description: "读取指定容器最近 N 行日志，用于定位启动失败或运行异常。日志较长时只返回末尾部分。",
 			Risk:        agentlib.RiskLow, Scope: agentlib.ScopeRead,
@@ -285,6 +304,97 @@ func agentTools() []agentlib.Tool {
 			},
 		},
 		{
+			Name: "get_resource_details", Title: "查看 Docker 资源详情",
+			Description: "查看镜像架构和大小、数据卷关联的容器，或网络连接的容器和子网。",
+			Risk:        agentlib.RiskLow, Scope: agentlib.ScopeRead,
+			Parameters: agentlib.Object(map[string]any{
+				"kind":      agentlib.StringProp("资源类型", "images", "volumes", "networks"),
+				"reference": agentlib.BoundedStringProp("镜像标识、数据卷名称或网络标识", 1, 256),
+			}, "kind", "reference"),
+			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				args, _ := argMap(raw)
+				reference := argString(args, "reference")
+				switch argString(args, "kind") {
+				case "images":
+					details, err := inspectImage(reference)
+					details.Labels = nil
+					return details, err
+				case "volumes":
+					details, err := inspectVolume(reference)
+					details.Labels = nil
+					return details, err
+				case "networks":
+					details, err := inspectNetwork(reference)
+					details.Labels = nil
+					return details, err
+				default:
+					return nil, fmt.Errorf("kind 必须是 images、volumes 或 networks")
+				}
+			},
+		},
+		{
+			Name: "list_backups", Title: "查询备份记录",
+			Description: "按备份目标或 Compose 项目查询备份记录。项目筛选匹配项目现有容器挂载的命名卷和目录。返回最近记录，不验证归档内容。",
+			Risk:        agentlib.RiskLow, Scope: agentlib.ScopeRead,
+			Parameters: agentlib.Object(map[string]any{
+				"target":  agentlib.BoundedStringProp("数据卷名称或备份目录", 1, 4096),
+				"project": agentlib.BoundedStringProp("Compose 项目名称", 1, 63),
+				"limit":   agentlib.IntProp("最多返回多少条记录，默认 20", 1, 100),
+			}),
+			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				args, _ := argMap(raw)
+				target := argString(args, "target")
+				project := argString(args, "project")
+				limit := argInt(args, "limit", 20)
+				mounts := map[string]bool{}
+				if project != "" {
+					if !validProjectName(project) {
+						return nil, fmt.Errorf("项目名称无效")
+					}
+					containers, err := listContainers()
+					if err != nil {
+						return nil, err
+					}
+					for _, container := range containers {
+						if container.Project != project {
+							continue
+						}
+						details, err := inspectContainer(container.ID)
+						if err != nil {
+							return nil, err
+						}
+						for _, mount := range details.Mounts {
+							switch mount["Type"] {
+							case "volume":
+								if name, ok := mount["Name"].(string); ok {
+									mounts[name] = true
+								}
+							case "bind":
+								if source, ok := mount["Source"].(string); ok {
+									mounts[source] = true
+								}
+							}
+						}
+					}
+				}
+				items, err := listVolumeBackups()
+				if err != nil {
+					return nil, err
+				}
+				result := make([]volumeBackup, 0, limit)
+				for _, item := range items {
+					if (target != "" && item.Volume != target) || (project != "" && !mounts[item.Volume]) {
+						continue
+					}
+					result = append(result, item)
+					if len(result) == limit {
+						break
+					}
+				}
+				return map[string]any{"backups": result}, nil
+			},
+		},
+		{
 			Name: "list_ports", Title: "查看端口占用",
 			Description: "读取端口占用、预约和备注，部署前可用于选择可用端口。",
 			Risk:        agentlib.RiskLow, Scope: agentlib.ScopeRead,
@@ -312,6 +422,41 @@ func agentTools() []agentlib.Tool {
 			Parameters: agentlib.Object(map[string]any{}),
 			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
 				return map[string]any{"tasks": automationSnapshot().Tasks}, nil
+			},
+		},
+		{
+			Name: "list_jobs", Title: "列出近期任务",
+			Description: "按项目或状态查找近期任务，例如 Compose 部署、镜像拉取和自动更新。使用返回的 id 调用 get_job 查看详情和日志。",
+			Risk:        agentlib.RiskLow, Scope: agentlib.ScopeRead,
+			Parameters: agentlib.Object(map[string]any{
+				"project": agentlib.BoundedStringProp("项目名称，精确匹配", 1, 63),
+				"status":  agentlib.StringProp("任务状态", "queued", "running", "succeeded", "failed"),
+				"limit":   agentlib.IntProp("最多返回多少条记录，默认 20", 1, 100),
+			}),
+			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				args, _ := argMap(raw)
+				db, err := database()
+				if err != nil {
+					return nil, err
+				}
+				rows, err := db.QueryContext(ctx, `SELECT id,kind,project,status,step,created_at,updated_at FROM jobs
+					WHERE (?1 = '' OR project = ?1) AND (?2 = '' OR status = ?2)
+					ORDER BY updated_at DESC, id DESC LIMIT ?3`, argString(args, "project"), argString(args, "status"), argInt(args, "limit", 20))
+				if err != nil {
+					return nil, err
+				}
+				defer rows.Close()
+				items := []job{}
+				for rows.Next() {
+					var item job
+					var createdAt, updatedAt int64
+					if err := rows.Scan(&item.ID, &item.Kind, &item.Project, &item.Status, &item.Step, &createdAt, &updatedAt); err != nil {
+						return nil, err
+					}
+					item.CreatedAt, item.UpdatedAt = time.Unix(0, createdAt).UTC(), time.Unix(0, updatedAt).UTC()
+					items = append(items, item)
+				}
+				return map[string]any{"jobs": items}, rows.Err()
 			},
 		},
 		{
