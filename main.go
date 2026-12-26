@@ -56,6 +56,11 @@ type composeRequest struct {
 	Override    string `json:"override"`
 	Replace     bool   `json:"replace"`
 	Confirm     bool   `json:"confirm"`
+	// EnforceSafety makes beginComposeDeployment refuse Compose files that hand
+	// a container control over the host. It is only set for Agent tool calls
+	// (never decoded from JSON), so manual deployments in the Compose editor
+	// keep their full capabilities; the editor only sees safetyIssues as advice.
+	EnforceSafety bool `json:"-"`
 }
 
 type composePreflight struct {
@@ -64,6 +69,7 @@ type composePreflight struct {
 	RequiresConfirmation bool     `json:"requiresConfirmation"`
 	BindMounts           []string `json:"bindMounts,omitempty"`
 	PortConflicts        []string `json:"portConflicts,omitempty"`
+	SafetyIssues         []string `json:"safetyIssues,omitempty"`
 }
 
 type project struct {
@@ -1249,13 +1255,105 @@ func buildComposePreflight(name, content string, config ...string) (composePrefl
 	if err != nil {
 		return composePreflight{}, fmt.Errorf("读取挂载配置失败: %w", err)
 	}
+	safetyIssues, err := normalizedSafetyIssues(normalized)
+	if err != nil {
+		return composePreflight{}, fmt.Errorf("检查配置安全项失败: %w", err)
+	}
 	return composePreflight{
 		Valid:                len(conflicts) == 0,
 		ProjectExists:        projectExists,
 		RequiresConfirmation: projectExists || len(bindMounts) > 0,
 		BindMounts:           bindMounts,
 		PortConflicts:        conflicts,
+		SafetyIssues:         safetyIssues,
 	}, nil
+}
+
+// normalizedSafetyIssues reports Compose settings that hand a container control
+// over the host: privileged mode, host namespaces, dangerous capabilities,
+// disabled security profiles, host devices, or a mounted container runtime
+// socket. The YAML is normalized by `docker compose config` first, so merged
+// overrides, anchors, and short syntax are already expanded.
+func normalizedSafetyIssues(composeJSON []byte) ([]string, error) {
+	var config struct {
+		Services map[string]struct {
+			Privileged  bool              `json:"privileged"`
+			NetworkMode string            `json:"network_mode"`
+			PID         string            `json:"pid"`
+			IPC         string            `json:"ipc"`
+			UTS         string            `json:"uts"`
+			UserNSMode  string            `json:"userns_mode"`
+			Cgroup      string            `json:"cgroup"`
+			CapAdd      []string          `json:"cap_add"`
+			SecurityOpt []string          `json:"security_opt"`
+			Devices     []json.RawMessage `json:"devices"`
+			Volumes     []struct {
+				Type   string `json:"type"`
+				Source string `json:"source"`
+			} `json:"volumes"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(composeJSON, &config); err != nil {
+		return nil, err
+	}
+	dangerousCapabilities := map[string]bool{
+		"ALL": true, "SYS_ADMIN": true, "SYS_MODULE": true, "SYS_PTRACE": true, "SYS_RAWIO": true, "DAC_READ_SEARCH": true,
+	}
+	runtimeSockets := map[string]bool{"docker.sock": true, "podman.sock": true, "containerd.sock": true}
+	services := make([]string, 0, len(config.Services))
+	for name := range config.Services {
+		services = append(services, name)
+	}
+	slices.Sort(services)
+	issues := map[string]bool{}
+	for _, name := range services {
+		service := config.Services[name]
+		if service.Privileged {
+			issues[name+": 启用了 privileged 特权模式"] = true
+		}
+		for _, mode := range []struct{ key, value string }{
+			{"network_mode", service.NetworkMode}, {"pid", service.PID}, {"ipc", service.IPC},
+			{"uts", service.UTS}, {"userns_mode", service.UserNSMode}, {"cgroup", service.Cgroup},
+		} {
+			if strings.EqualFold(strings.TrimSpace(mode.value), "host") {
+				issues[fmt.Sprintf("%s: %s 使用 host 命名空间", name, mode.key)] = true
+			}
+		}
+		for _, capability := range service.CapAdd {
+			normalized := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(capability)), "CAP_")
+			if dangerousCapabilities[normalized] {
+				issues[fmt.Sprintf("%s: cap_add 添加了危险权限 %s", name, normalized)] = true
+			}
+		}
+		for _, option := range service.SecurityOpt {
+			lowered := strings.ToLower(strings.TrimSpace(option))
+			if strings.Contains(lowered, "unconfined") || strings.Contains(lowered, "label:disable") || strings.Contains(lowered, "label=disable") {
+				issues[fmt.Sprintf("%s: security_opt 关闭了安全隔离 (%s)", name, strings.TrimSpace(option))] = true
+			}
+		}
+		if len(service.Devices) > 0 {
+			issues[name+": 映射了宿主机设备 (devices)"] = true
+		}
+		for _, volume := range service.Volumes {
+			if volume.Type == "volume" {
+				continue
+			}
+			source := strings.TrimSpace(volume.Source)
+			if source == "" {
+				continue
+			}
+			cleaned := filepath.Clean(source)
+			if runtimeSockets[filepath.Base(cleaned)] {
+				issues[fmt.Sprintf("%s: 挂载了容器运行时套接字 %s", name, cleaned)] = true
+			}
+		}
+	}
+	result := make([]string, 0, len(issues))
+	for issue := range issues {
+		result = append(result, issue)
+	}
+	slices.Sort(result)
+	return result, nil
 }
 
 func normalizedBindMounts(composeJSON []byte) ([]string, error) {
@@ -1673,6 +1771,9 @@ func systemInfo() map[string]any {
 func api(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api")
 	if handleAgentAPI(w, r, path) {
+		return
+	}
+	if handleAgentSessions(w, r, path) {
 		return
 	}
 	if path == "/ai/settings" {
@@ -2524,161 +2625,11 @@ func api(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, map[string]string{"error": "compose yaml is required"}, 400)
 			return
 		}
-		result, err := buildComposePreflight(req.Name, req.YAML, req.Environment, req.Override)
-		if err != nil {
-			jsonResponse(w, map[string]string{"error": err.Error()}, 400)
-			return
-		}
-		if len(result.PortConflicts) > 0 {
-			jsonResponse(w, map[string]string{"error": "端口已被占用: " + strings.Join(result.PortConflicts, ", ")}, http.StatusConflict)
-			return
-		}
-		name := req.Name
-		if result.RequiresConfirmation && !req.Confirm {
-			jsonResponse(w, map[string]any{"error": "部署需要确认挂载路径或替换现有项目", "requiresConfirmation": true}, http.StatusConflict)
-			return
-		}
-		if result.ProjectExists && !req.Replace {
-			jsonResponse(w, map[string]any{"error": "替换现有项目需要明确确认", "requiresConfirmation": true}, http.StatusConflict)
-			return
-		}
-		item, err := startComposeDeploy(name, req.YAML, req.Environment, req.Override, req.Replace)
-		if err != nil {
-			jsonResponse(w, map[string]string{"error": "创建部署任务失败: " + err.Error()}, http.StatusInternalServerError)
-			return
-		}
-		jsonResponse(w, map[string]string{"id": item.ID, "jobId": item.ID, "project": name, "status": item.Status}, http.StatusAccepted)
+		status, body := beginComposeDeployment(req)
+		jsonResponse(w, body, status)
 		return
 	}
 	jsonResponse(w, map[string]string{"error": "not found"}, 404)
-}
-
-// startComposeDeploy 后台部署 Compose 项目，HTTP 接口与 Agent 部署工具共用。
-// 调用前必须已完成预检与确认检查。
-func startComposeDeploy(name, yaml, environment, override string, replace bool) (*job, error) {
-	item, err := newJob("compose-deploy", name)
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	deployCancels.Store(item.ID, cancel)
-	go func(jobID, projectName, yaml, environment, override string, replace bool) {
-			defer cancel()
-			defer deployCancels.Delete(jobID)
-			unlock := lockComposeProject(projectName)
-			defer unlock()
-			if ctx.Err() != nil {
-				_ = updateJob(jobID, "failed", "部署已取消", context.Canceled)
-				return
-			}
-			projectExists, err := managedProjectExists(projectName)
-			if err != nil {
-				_ = updateJob(jobID, "failed", "读取项目状态失败", err)
-				return
-			}
-			if projectExists && !replace {
-				_ = updateJob(jobID, "failed", "项目已存在，需要确认替换", fmt.Errorf("替换现有项目需要明确确认"))
-				return
-			}
-			previousYAML := ""
-			if projectExists {
-				previousYAML, err = projectYAML(projectName)
-				if err != nil {
-					_ = updateJob(jobID, "failed", "读取原项目配置失败", err)
-					return
-				}
-			}
-			if err := updateJob(jobID, "running", "校验并启动 Compose", nil); err != nil {
-				log.Printf("deployment %s: could not persist running state: %v", jobID, err)
-				return
-			}
-			var logErr error
-			var progressMu sync.Mutex
-			progress := func(step, output string) {
-				progressMu.Lock()
-				defer progressMu.Unlock()
-				if logErr == nil {
-					logErr = appendJobLog(jobID, step, output)
-					if logErr != nil {
-						cancel()
-					}
-				}
-			}
-			runErr := runComposeProjectUnlockedContext(ctx, projectName, yaml, "deploy", progress, environment, override)
-			progressMu.Lock()
-			if logErr != nil {
-				runErr = fmt.Errorf("保存部署日志失败: %w", logErr)
-			}
-			progressMu.Unlock()
-			if runErr != nil {
-				err = restoreComposeRuntime(projectName, yaml, previousYAML, projectExists, runErr, environment, override)
-				if persistErr := updateJob(jobID, "failed", "部署失败", err); persistErr != nil {
-					log.Printf("deployment %s: could not persist failure: %v", jobID, persistErr)
-				}
-				return
-			}
-			if err := ctx.Err(); err != nil {
-				_ = updateJob(jobID, "failed", "部署已取消", restoreComposeRuntime(projectName, yaml, previousYAML, projectExists, err, environment, override))
-				return
-			}
-			if err := updateJob(jobID, "running", "保存项目配置", nil); err != nil {
-				failure := restoreComposeRuntime(projectName, yaml, previousYAML, projectExists, err, environment, override)
-				if persistErr := updateJob(jobID, "failed", "保存任务状态失败", failure); persistErr != nil {
-					log.Printf("deployment %s: could not persist failure: %v", jobID, persistErr)
-				}
-				return
-			}
-			if err := ctx.Err(); err != nil {
-				_ = updateJob(jobID, "failed", "部署已取消", restoreComposeRuntime(projectName, yaml, previousYAML, projectExists, err, environment, override))
-				return
-			}
-			if err := finishDeployment(jobID, projectName, yaml, environment, override); err != nil {
-				failure := restoreComposeRuntime(projectName, yaml, previousYAML, projectExists, err, environment, override)
-				if persistErr := updateJob(jobID, "failed", "项目保存失败", failure); persistErr != nil {
-					log.Printf("deployment %s: could not persist failure: %v", jobID, persistErr)
-				}
-				return
-			}
-	}(item.ID, name, yaml, environment, override, replace)
-	return item, nil
-}
-
-// performProjectAction 执行已保存项目的操作，返回适合 HTTP 响应的状态码。
-func performProjectAction(name, action string) (int, error) {
-	if action == "rollback" {
-		if err := rollbackProject(name); err != nil {
-			return http.StatusConflict, err
-		}
-		yaml, err := projectYAML(name)
-		if err != nil {
-			_ = rollbackProject(name)
-			return http.StatusInternalServerError, err
-		}
-		if err := runComposeProject(name, yaml, "rollback"); err != nil {
-			rollbackErr := rollbackProject(name)
-			if rollbackErr == nil {
-				if currentYAML, readErr := projectYAML(name); readErr == nil {
-					rollbackErr = runComposeProject(name, currentYAML, "deploy")
-				}
-			}
-			if rollbackErr != nil {
-				err = fmt.Errorf("回滚失败: %v；恢复当前版本失败: %v", err, rollbackErr)
-			}
-			return http.StatusInternalServerError, err
-		}
-		return http.StatusOK, nil
-	}
-	yaml, err := projectYAML(name)
-	if err != nil {
-		return http.StatusNotFound, err
-	}
-	if action != "start" && action != "stop" && action != "restart" && action != "update" {
-		return http.StatusBadRequest, fmt.Errorf("不支持的项目操作")
-	}
-	if err := runComposeProject(name, yaml, action); err != nil {
-		return http.StatusInternalServerError, err
-	}
-	return http.StatusOK, nil
 }
 
 func main() {

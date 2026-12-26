@@ -1,5 +1,6 @@
 services:
   dockdog:
+    image: ${DOCKDOG_IMAGE:-ghcr.io/xhongc/dockdog:latest}
     build: .
     environment:
       DOCKDOG_PASSWORD: ${DOCKDOG_PASSWORD:?DOCKDOG_PASSWORD must be set}
