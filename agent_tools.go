@@ -92,6 +92,21 @@ func tailText(text string, limit int) string {
 func agentTools() []agentlib.Tool {
 	return []agentlib.Tool{
 		{
+			Name: "lookup_deployment_docs", Title: "联网查询部署资料",
+			Description: "在 GitHub 搜索公开项目，或读取仓库的 README、部署文档及 Compose 示例。请核对仓库归属和版本，并引用来源链接。",
+			Risk:        agentlib.RiskLow, Scope: agentlib.ScopeRead,
+			Parameters: agentlib.Object(map[string]any{
+				"project": agentlib.BoundedStringProp("项目名称或 GitHub owner/repo", 1, 160),
+				"ref":     agentlib.BoundedStringProp("仓库分支、标签或提交", 1, 200),
+				"path":    agentlib.BoundedStringProp("仓库内文件路径，默认读取 README", 1, 240),
+				"offset":  agentlib.IntProp("使用上次返回的 nextOffset 继续读取", 0, 262144),
+			}, "project"),
+			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				args, _ := argMap(raw)
+				return lookupDeploymentDocs(ctx, deploymentDocsClient, argString(args, "project"), argString(args, "ref"), argString(args, "path"), argInt(args, "offset", 0))
+			},
+		},
+		{
 			Name: "system_status", Title: "系统状态",
 			Description: "读取 Docker 引擎、容器数量、存储空间和已管理项目数量。开始排查或操作前先调用。",
 			Risk:        agentlib.RiskLow, Scope: agentlib.ScopeRead,
