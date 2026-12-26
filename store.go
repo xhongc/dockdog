@@ -117,6 +117,7 @@ func database() (*sql.DB, error) {
 		{"projects", "previous_environment", `TEXT NOT NULL DEFAULT ''`},
 		{"projects", "override_yaml", `TEXT NOT NULL DEFAULT ''`},
 		{"projects", "previous_override_yaml", `TEXT NOT NULL DEFAULT ''`},
+		{"projects", "imported_only", `INTEGER NOT NULL DEFAULT 0`},
 		{"volume_backups", "kind", `TEXT NOT NULL DEFAULT 'volume'`},
 		{"volume_backups", "encrypted", `INTEGER NOT NULL DEFAULT 0`},
 	} {
@@ -282,7 +283,7 @@ func finishDeployment(jobID, name, yaml, environment, override string) error {
 	}
 	defer tx.Rollback()
 	now := time.Now().UTC().UnixNano()
-	if _, err := tx.Exec(`INSERT INTO projects(name,yaml,environment,override_yaml,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET previous_yaml=projects.yaml,previous_environment=projects.environment,previous_override_yaml=projects.override_yaml,yaml=excluded.yaml,environment=excluded.environment,override_yaml=excluded.override_yaml,updated_at=excluded.updated_at`, name, yaml, environment, override, now); err != nil {
+	if _, err := tx.Exec(`INSERT INTO projects(name,yaml,environment,override_yaml,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET previous_yaml=CASE WHEN projects.imported_only=0 THEN projects.yaml END,previous_environment=projects.environment,previous_override_yaml=projects.override_yaml,yaml=excluded.yaml,environment=excluded.environment,override_yaml=excluded.override_yaml,updated_at=excluded.updated_at,imported_only=0`, name, yaml, environment, override, now); err != nil {
 		return err
 	}
 	result, err := tx.Exec(`UPDATE jobs SET status='succeeded',step='部署完成',error='',updated_at=? WHERE id=? AND status='running'`, now, jobID)

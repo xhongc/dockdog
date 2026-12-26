@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { isComposeYAML, prepareComposeImport, readComposeFolder } from './composeImport.js'
+import { importComposeBatch, isComposeYAML, prepareComposeImport, readComposeFolder } from './composeImport.js'
 import { t } from './i18n.js'
 
 const file = (path, contents) => Object.assign(new File([contents], path.split('/').at(-1)), {
@@ -40,4 +40,22 @@ test('rejects folders without root Compose YAML and encoded payloads larger than
     message: t('配置编码后超过部署请求的 2 MiB 上限，请精简配置'),
   })
   assert.equal(await isComposeYAML('apiVersion: v1\nkind: ConfigMap'), false)
+})
+
+test('batch import reports individual failures and continues with the remaining projects', async () => {
+  const candidates = await readComposeFolder([
+    file('app/already-saved.yml', yaml),
+    file('app/new-project.yml', yaml),
+    file('app/not-selected.yml', yaml),
+  ])
+  const saved = []
+  const results = await importComposeBatch(candidates.slice(0, 2), async config => {
+    if (config.name === 'already-saved') throw new Error('project already exists')
+    saved.push(config.name)
+  })
+  assert.deepEqual(saved, ['new-project'])
+  assert.deepEqual([...results], [
+    ['already-saved.yml', { imported: false, error: 'project already exists' }],
+    ['new-project.yml', { imported: true }],
+  ])
 })

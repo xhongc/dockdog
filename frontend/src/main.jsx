@@ -3,8 +3,9 @@ import { StrictMode, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, Check, CircleHelp, Clock3, Container, Copy, FileCode2, GripVertical, HardDrive, Image, Info, KeyRound, LayoutDashboard, Lightbulb, LockKeyhole, LogOut, Menu, Moon, Network, Pencil, Play, Plus, RefreshCw, Search, Server, Settings2, Square, Star, Terminal, TerminalSquare, Trash2, UserRound, X, WandSparkles } from 'lucide-react'
 import AgentPage from './AgentPage.jsx'
-import { composeImportName, isComposeYAML, prepareComposeImport, readComposeFolder } from './composeImport.js'
+import { composeImportName, importComposeBatch, isComposeYAML, readComposeFolder } from './composeImport.js'
 import { launcherBackgroundFile } from './launcherBackground.js'
+import { launcherAddressSuggestions } from './launcherPublication.js'
 import dockdogLogo from './dockdog-logo.svg'
 import './styles.css'
 
@@ -73,19 +74,20 @@ function App() {
   const openDeploy = initial => { setDeployReturn(view); setCompose(initial || { name: 'dockdog-app', yaml: templates[0].compose }); setView('deploy') }
   if (!sessionReady) return <div className="login-shell" role="status">{t("正在连接 Dockdog…")}</div>
   if (authRequired && !authenticated) return <Login onSuccess={() => { setAuthenticated(true); boot() }} />
+  const openLauncher = draft => { setLauncherDraft(draft); setView('launcher'); load() }
   return <>{view === 'launcher' ? <AppLauncher initialDraft={launcherDraft} clearInitialDraft={() => setLauncherDraft(null)} openConsole={() => setView('overview')} theme={theme} setTheme={setTheme} />
     : <div className="app-shell">
     <Sidebar view={view} setView={setView} storage={storage} logout={logout} theme={theme} setTheme={setTheme} />
     <main className="content"><header className="topbar"><div className="mobile-brand"><img className="brand-mark brand-logo" src={dockdogLogo} alt=""/><strong>dockdog</strong></div><div className="crumb"><span className="muted">{t("本地 NAS")}</span><span>/</span><strong>{{overview:t("运行概览"),templates:t("应用模板"),compose:'Compose 项目',images:t("镜像"),volumes:t("数据卷"),networks:t("网络"),ports:t("端口管理"),registries:t("仓库凭据"),updates:t("自动化任务"),settings:t("设置"),deploy:t("部署应用")}[view]}</strong></div><div className="top-actions"><span className={`connection ${engineError ? 'offline' : ''}`}><i />{engineError ? t("Docker 未连接") : `Docker ${dockerVersion || t("已连接")}`}</span><ThemeToggle theme={theme} setTheme={setTheme}/><select className="mobile-view-select" aria-label={t("选择页面")} value={view === 'deploy' ? 'overview' : view} onChange={e => setView(e.target.value)}><option value="launcher">{t("应用导航")}</option><option value="overview">{t("容器")}</option><option value="templates">{t("应用模板")}</option><option value="compose">{t("Compose 项目")}</option><option value="images">{t("镜像")}</option><option value="volumes">{t("数据卷")}</option><option value="networks">{t("网络")}</option><option value="ports">{t("端口管理")}</option><option value="registries">{t("仓库")}</option><option value="updates">{t("自动化任务")}</option><option value="settings">{t("设置")}</option></select><details className="profile-menu"><summary aria-label={t("账户菜单")}><UserRound size={19}/></summary><div className="profile-dropdown"><button onClick={() => setView('settings')}><Settings2 size={16}/>{t("设置")}</button><button><CircleHelp size={16}/>{t("帮助文档")}</button></div></details></div></header>
       {view === 'overview' && <Overview containers={filtered} all={containers} running={running} filter={containerFilter} setFilter={setContainerFilter} stats={resourceStats} storage={storage} engineError={engineError} loading={loading} query={query} setQuery={setQuery} reload={load} act={act} remove={remove} showLogs={showLogs} openTerminal={item => setTerminal(item)} showDetails={showContainerDetails} openCompose={openDeploy} />}
       {view === 'templates' && <Templates onSelect={template => openDeploy({ name: template.id || template.name.toLowerCase(), yaml: template.compose, environment: template.environment, templateSource: template.source, templateExtras: template.extras })} />}
-      {view === 'compose' && <ComposeInfo open={initial => openDeploy(initial)} openAgent={() => setAgentOpen(true)} containers={containers} />}
+      {view === 'compose' && <ComposeInfo open={initial => openDeploy(initial)} openAgent={() => setAgentOpen(true)} openLauncher={openLauncher} containers={containers} />}
       {['images', 'volumes', 'networks'].includes(view) && <ResourcePage kind={view} />}
       {view === 'ports' && <PortsPage />}
       {view === 'registries' && <RegistryPage />}
       {view === 'updates' && <UpdatesPage />}
       {view === 'settings' && <SettingsPage />}
-      {view === 'deploy' && <DeployPage initial={compose || { name: 'dockdog-app', yaml: templates[0].compose }} close={() => setView(deployReturn)} done={() => { setCompose(null); setView('compose'); setToast(t("应用已部署")); load() }} openLauncher={draft => { setLauncherDraft(draft); setView('launcher'); load() }} />}
+      {view === 'deploy' && <DeployPage initial={compose || { name: 'dockdog-app', yaml: templates[0].compose }} close={() => setView(deployReturn)} done={() => { setCompose(null); setView('compose'); setToast(t("应用已部署")); load() }} openLauncher={openLauncher} />}
     </main>
     {logs && <LogsModal logs={logs} close={() => setLogs(null)} />}
     {containerDetails && <Modal close={() => setContainerDetails(null)}><div className="modal-title"><div><p className="eyebrow">CONTAINER DETAILS</p><h2>{containerDetails.name}</h2></div><button className="icon-button" aria-label={t("关闭详情")} onClick={() => setContainerDetails(null)}><X size={17}/></button></div><div className="container-detail-actions">{containerDetails.status === 'running' ? <><button className="secondary-button" disabled={containerActionBusy} onClick={() => operateContainer('stop')}><Square size={14}/>{t("停止")}</button><button className="secondary-button" disabled={containerActionBusy} onClick={() => operateContainer('pause')}>{t("暂停")}</button></> : containerDetails.status === 'paused' ? <button className="secondary-button" disabled={containerActionBusy} onClick={() => operateContainer('unpause')}><Play size={14}/>{t("继续")}</button> : <button className="secondary-button" disabled={containerActionBusy} onClick={() => operateContainer('start')}><Play size={14}/>{t("启动")}</button>}<button className="secondary-button" disabled={containerActionBusy} onClick={() => operateContainer('restart')}><RefreshCw size={14}/>{t("重启")}</button><button className="secondary-button danger" disabled={containerActionBusy} onClick={() => operateContainer('kill')}>{t("强制终止")}</button></div><dl className="container-detail-grid"><div><dt>{t("镜像")}</dt><dd>{containerDetails.image}</dd></div><div><dt>{t("状态")}</dt><dd>{containerDetails.status}</dd></div><div><dt>{t("创建时间")}</dt><dd>{new Date(containerDetails.created).toLocaleString(language)}</dd></div><div><dt>{t("重启次数")}</dt><dd>{containerDetails.restartCount}</dd></div><div><dt>{t("重启策略")}</dt><dd>{containerDetails.restartPolicy || t("未设置")}</dd></div><div><dt>{t("Compose 项目")}</dt><dd>{containerDetails.labels?.['com.docker.compose.project'] || t("独立容器")}</dd></div></dl><section className="container-detail-section"><h3>{t("环境变量")}</h3>{containerDetails.environment?.length ? <div className="container-detail-list">{containerDetails.environment.map(value => <code key={value}>{value}</code>)}</div> : <p>{t("没有环境变量")}</p>}</section><section className="container-detail-section"><h3>{t("挂载")}</h3>{containerDetails.mounts?.length ? <div className="container-detail-list">{containerDetails.mounts.map((mount, index) => <code key={`${mount.Source}-${index}`}>{mount.Type}: {mount.Source} → {mount.Destination}{mount.RW === false ? t("（只读）") : ''}</code>)}</div> : <p>{t("没有挂载")}</p>}</section><section className="container-detail-section"><h3>{t("网络")}</h3><pre className="resource-detail-json">{JSON.stringify(containerDetails.networks, null, 2)}</pre></section></Modal>}
@@ -149,6 +151,7 @@ function AppLauncher({ openConsole, theme, setTheme, initialDraft, clearInitialD
   const [backgroundBusy, setBackgroundBusy] = useState(false)
   const [saved, setSaved] = useState(savedLauncherState)
   const [published, setPublished] = useState([])
+  const [publishing, setPublishing] = useState(false)
   const [editing, setEditing] = useState(false)
   const [search, setSearch] = useState('')
   const [activeGroup, setActiveGroup] = useState('')
@@ -281,6 +284,23 @@ function AppLauncher({ openConsole, theme, setTheme, initialDraft, clearInitialD
     const next = { id: draft.id || `${Date.now()}-${Math.random().toString(36).slice(2)}`, name: draft.name.trim(), group: draft.group, url, icon: draft.icon || '' }
     next.iconName = draft.iconName || ''
     if (!next.name || !groups.includes(next.group)) { setError(t("请填写应用名称并选择分组。")); return }
+    if (draft.publish) {
+      if (publishing) return
+      setPublishing(true)
+      try {
+        const publishedApp = await api('/api/launcher/publications', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: next.name, url: next.url, group: next.group, iconName: next.iconName }),
+        })
+        setPublished(current => [...current.filter(app => app.id !== publishedApp.id), publishedApp])
+        setError('')
+        setDraft(null)
+      } catch (failure) {
+        setError(failure.message)
+      } finally { setPublishing(false) }
+      return
+    }
     if (draft.id?.startsWith('published-')) {
       if (await changePublication(draft.id, { name: next.name, url: next.url, group: next.group, iconName: next.iconName })) setDraft(null)
       return
@@ -398,20 +418,21 @@ function AppLauncher({ openConsole, theme, setTheme, initialDraft, clearInitialD
       <div className="launcher-dialog-actions"><button type="button" className="launcher-action" disabled={!background || backgroundBusy} onClick={() => saveBackground(null)}>{t("恢复默认背景")}</button></div>
     </dialog>}
     {draft && <div className="launcher-overlay" onMouseDown={event => { if (event.target === event.currentTarget) setDraft(null) }}><form className="launcher-dialog" onSubmit={saveDraft} role="dialog" aria-modal="true" aria-labelledby="launcher-dialog-title">
-      <div className="launcher-dialog-head"><h2 id="launcher-dialog-title">{draft.id ? t("编辑应用") : t("添加应用")}</h2><button type="button" onClick={() => setDraft(null)} aria-label={t("关闭")}><X size={18}/></button></div>
+      <div className="launcher-dialog-head"><h2 id="launcher-dialog-title">{draft.publish ? t("发布到应用导航") : draft.id ? t("编辑应用") : t("添加应用")}</h2><button type="button" onClick={() => setDraft(null)} aria-label={t("关闭")}><X size={18}/></button></div>
       <label>{t("应用名称")}<input autoFocus required maxLength="60" value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} placeholder={t("例如 music_tag_web")}/></label>
-      <label>{t("访问地址")}<input type="url" required value={draft.url} onChange={event => setDraft({ ...draft, url: event.target.value })} placeholder="http://nas.local:8096"/></label>
+      <label>{t("访问地址")}<input type="url" required list={draft.addresses?.length ? "launcher-address-suggestions" : undefined} value={draft.url} onChange={event => setDraft({ ...draft, url: event.target.value })} placeholder="http://nas.local:8096"/></label>
+      {draft.addresses?.length > 0 && <datalist id="launcher-address-suggestions">{draft.addresses.map(address => <option key={address} value={address}/>)}</datalist>}
       <label>{t("分组")}<select required value={draft.group} onChange={event => setDraft({ ...draft, group: event.target.value })}>{groups.map(group => <option key={group}>{group}</option>)}</select></label>
       <div className="launcher-icon-field">
         <span>{t("应用图标")}</span>
         <LauncherIconPicker icons={icons} error={iconsError} selected={draft.icon ? null : draft.iconName || ''} onSelect={iconName => setDraft({ ...draft, icon: '', iconName })}/>
-        {!draft.id?.startsWith('published-') && <div>
+        {!draft.publish && !draft.id?.startsWith('published-') && <div>
           {draft.icon && <img src={draft.icon} alt={t("自定义图标预览")}/>}
           <label className="launcher-upload">{t("上传图标")}<input type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadIcon}/></label>
         </div>}
       </div>
       {error && <div className="launcher-error" role="alert">{error}</div>}
-      <div className="launcher-dialog-actions"><button type="button" className="launcher-action" onClick={() => setDraft(null)}>{t("取消")}</button><button type="submit" className="launcher-action launcher-console">{t("保存应用")}</button></div>
+      <div className="launcher-dialog-actions"><button type="button" className="launcher-action" onClick={() => setDraft(null)}>{t("取消")}</button><button type="submit" className="launcher-action launcher-console" disabled={publishing}>{draft.publish ? t("发布") : t("保存应用")}</button></div>
     </form></div>}
   </main>
 }
@@ -683,7 +704,7 @@ function Templates({ onSelect }) {
     {results.length > limit && <button className="secondary-button template-more" onClick={() => setLimit(limit + 48)}>{t("显示更多")}</button>}
   </div>
 }
-function ComposeInfo({ open, openAgent, containers }) {
+function ComposeInfo({ open, openAgent, openLauncher, containers }) {
   const [projects, setProjects] = useState(null), [busy, setBusy] = useState(''), [message, setMessage] = useState('')
   const [folderConfigs, setFolderConfigs] = useState([])
   const filePicker = useRef(null), folderPicker = useRef(null)
@@ -695,11 +716,37 @@ function ComposeInfo({ open, openAgent, containers }) {
   }
   const edit = async name => { setBusy(`${name}:edit`); try { open(await api(`/api/projects/${encodeURIComponent(name)}/config`)) } catch (e) { setMessage(e.message) } finally { setBusy('') } }
   const check = async (name, image) => { setBusy(`${name}:check`); setMessage(t("正在检查 Registry…")); try { const result = await api(`/api/images/check?image=${encodeURIComponent(image)}`); setMessage(result.updateAvailable ? t("{0} 有可用镜像更新", name) : t("{0} 已是最新镜像", name)) } catch (e) { setMessage(t("无法检查 {0}: {1}", image, e.message)) } finally { setBusy('') } }
+  const publishProject = (project, related) => {
+    const addresses = launcherAddressSuggestions(related, location.hostname)
+    openLauncher({ publish: true, name: project.name.slice(0, 60), url: addresses.length === 1 ? addresses[0] : '', addresses })
+  }
+  const deleteImport = async name => {
+    if (!confirm(t("删除已导入的项目配置 {0}？", name))) return
+    setBusy(`${name}:delete`)
+    setMessage('')
+    try {
+      await api(`/api/projects/${encodeURIComponent(name)}`, { method: 'DELETE' })
+      setProjects(current => current.filter(project => project.name !== name))
+      setMessage(t("已删除项目 {0}", name))
+    } catch (e) { setMessage(e.message) }
+    finally { setBusy('') }
+  }
+  const saveImport = async config => {
+    const project = await api('/api/projects/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    })
+    setProjects(current => [...(current || []).filter(item => item.name !== project.name), project].sort((a, b) => a.name.localeCompare(b.name)))
+    return project
+  }
   const importFile = async event => {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
     if (file.size > 3 * 1024 * 1024) { setMessage(t("导入文件不能超过 3 MiB")); return }
+    setBusy('import')
+    setMessage('')
     try {
       const text = await file.text()
       let config
@@ -709,18 +756,10 @@ function ComposeInfo({ open, openAgent, containers }) {
         config = { name, yaml: text, environment: '', override: '' }
       }
       if (!(await isComposeYAML(config.yaml))) throw new Error(t("所选文件不是可识别的 Docker Compose 配置"))
-      setFolderConfigs([])
-      setMessage(t("已载入 {0}，请检查配置后部署", config.name || file.name))
-      open({ name: config.name || 'imported-app', yaml: config.yaml, environment: config.environment || '', override: config.override || '' })
+      const project = await saveImport({ name: config.name || 'imported-app', yaml: config.yaml, environment: config.environment || '', override: config.override || '' })
+      setMessage(t("{0} 已导入，可从项目卡片部署", project.name))
     } catch (e) { setMessage(t("导入失败：{0}", e.message)) }
-  }
-  const openFolderConfig = async candidate => {
-    try {
-      const config = await prepareComposeImport(candidate)
-      setFolderConfigs([])
-      setMessage(t("已载入 {0}，请检查配置后部署", candidate.filename))
-      open(config)
-    } catch (e) { setMessage(t("导入失败：{0}", e.message)) }
+    finally { setBusy('') }
   }
   const importFolder = async event => {
     const files = Array.from(event.target.files || [])
@@ -731,24 +770,49 @@ function ComposeInfo({ open, openAgent, containers }) {
     setFolderConfigs([])
     try {
       const configs = await readComposeFolder(files)
-      if (configs.length === 1) await openFolderConfig(configs[0])
-      else setFolderConfigs(configs)
+      setFolderConfigs(configs.map(config => ({ ...config, selected: true })))
     } catch (e) { setMessage(t("导入失败：{0}", e.message)) }
     finally { setBusy('') }
   }
-  const chooseFolderConfig = async event => {
+  const selectedConfigs = folderConfigs.filter(config => config.selected)
+  const submitFolderConfigs = async event => {
     event.preventDefault()
-    const filename = new FormData(event.currentTarget).get('compose-file')
-    const candidate = folderConfigs.find(config => config.filename === filename)
-    if (!candidate) return
-    setBusy('import')
-    try { await openFolderConfig(candidate) } finally { setBusy('') }
+    if (busy || !selectedConfigs.length) return
+    setBusy('batch-import')
+    setMessage(t("正在导入 {0} 个 Compose 项目…", selectedConfigs.length))
+    try {
+      const results = await importComposeBatch(selectedConfigs, saveImport)
+      const imported = selectedConfigs.filter(config => results.get(config.filename)?.imported).length
+      setFolderConfigs(configs => configs.flatMap(config => {
+        const result = results.get(config.filename)
+        return result?.imported ? [] : [{ ...config, error: result?.error ?? config.error }]
+      }))
+      setMessage(t("导入成功 {0} 个，失败 {1} 个", imported, selectedConfigs.length - imported))
+    } finally { setBusy('') }
   }
-  return <div className="page"><section className="section-heading"><div><p className="eyebrow">PROJECTS</p><h1>{t("Compose 项目")}</h1><p>{t("把多个容器作为一个应用管理，部署和更新更可控。")}</p></div><div className="compose-heading-actions"><button type="button" className="secondary-button" disabled={!!busy} onClick={() => filePicker.current?.click()}><FileCode2 size={15}/>{t("导入配置")}</button><input ref={filePicker} type="file" accept=".json,.yaml,.yml,application/json" onChange={importFile}/><button type="button" className="secondary-button" disabled={!!busy} title={t("读取文件夹根目录的 Compose 配置、.env 和 override")} onClick={() => folderPicker.current?.click()}><FileCode2 size={15}/>{t("导入文件夹")}</button><input ref={folderPicker} type="file" webkitdirectory="" onChange={importFolder}/><button className="secondary-button" onClick={openAgent}><WandSparkles size={15}/>{t("Agent 部署")}</button><button className="primary-button" onClick={() => open()}><FileCode2 size={15}/>{t("新建项目")}</button></div></section>{message && <div className="project-message" role="status">{message}</div>}{folderConfigs.length > 0 && <form className="compose-folder-choice panel" onSubmit={chooseFolderConfig}>
-    <label>{t("选择要导入的 Compose 配置")} <select name="compose-file" required>{folderConfigs.map(({ filename }) => <option key={filename}>{filename}</option>)}</select></label>
-    <button type="submit" className="primary-button" disabled={!!busy}>{t("打开配置")}</button>
-    <button type="button" className="secondary-button" disabled={!!busy} onClick={() => setFolderConfigs([])}>{t("取消")}</button>
-  </form>}{projects?.length ? <div className="project-grid">{projects.map(project => { const imageLine = project.yaml.split('\n').find(line => line.includes('image:')) || ''; const image = imageLine.split('image:')[1]?.trim() || ''; const related = containers.filter(item => item.project === project.name); return <article className="project-card" key={project.name}><div className="project-title"><FileCode2 size={18}/><strong>{project.name}</strong></div><p>{t("最后更新")} {new Date(project.updatedAt).toLocaleString(language)}</p><code>{image || t("Compose 配置已保存")}</code><p className="project-relations">{related.length ? t("关联容器：{0}", related.map(item => item.name).join('、')) : t("当前没有关联容器")}</p><div className="project-actions"><button className="secondary-button" disabled={!!busy} onClick={() => edit(project.name)}>{t("编辑")}</button><button className="secondary-button" disabled={!!busy} onClick={() => check(project.name, image)}>{t("检查更新")}</button><button className="secondary-button" disabled={!!busy} onClick={() => action(project.name, 'start')}>{t("启动")}</button><button className="secondary-button" disabled={!!busy} onClick={() => action(project.name, 'stop')}>{t("停止")}</button><button className="secondary-button" disabled={!!busy} onClick={() => action(project.name, 'update')}>{t("更新")}</button><button className="secondary-button" disabled={!!busy} onClick={() => action(project.name, 'rollback')}>{t("回滚")}</button><a className="secondary-button" href={`/api/projects/${encodeURIComponent(project.name)}/export`}>{t("导出")}</a></div></article>})}</div> : <div className="panel compose-empty"><FileCode2 size={25}/><h2>{projects === null ? t("读取项目中…") : t("还没有 Compose 项目")}</h2><p>{t("通过部署器启动第一个应用，配置会保存在 Dockdog 数据目录。")}</p><button className="secondary-button" onClick={openAgent}>{t("Agent 部署")} <ArrowUpRight size={14}/></button></div>}</div>
+  return <div className="page"><section className="section-heading"><div><p className="eyebrow">PROJECTS</p><h1>{t("Compose 项目")}</h1><p>{t("把多个容器作为一个应用管理，部署和更新更可控。")}</p></div><div className="compose-heading-actions"><button type="button" className="secondary-button" disabled={!!busy || projects === null} onClick={() => filePicker.current?.click()}><FileCode2 size={15}/>{t("导入配置")}</button><input ref={filePicker} type="file" accept=".json,.yaml,.yml,application/json" onChange={importFile}/><button type="button" className="secondary-button" disabled={!!busy || projects === null} title={t("读取文件夹根目录的 Compose 配置、.env 和 override")} onClick={() => folderPicker.current?.click()}><FileCode2 size={15}/>{t("导入文件夹")}</button><input ref={folderPicker} type="file" webkitdirectory="" onChange={importFolder}/><button className="secondary-button" onClick={openAgent}><WandSparkles size={15}/>{t("Agent 部署")}</button><button className="primary-button" onClick={() => open()}><FileCode2 size={15}/>{t("新建项目")}</button></div></section>{message && <div className="project-message" role="status">{message}</div>}{folderConfigs.length > 0 && <form className="compose-folder-choice panel" onSubmit={submitFolderConfigs}>
+    <fieldset disabled={!!busy}>
+      <legend>{t("选择要导入的 Compose 配置")}</legend>
+      <div className="compose-folder-toolbar">
+        <button type="button" className="secondary-button" onClick={() => setFolderConfigs(configs => configs.map(config => ({ ...config, selected: selectedConfigs.length !== configs.length })))}>
+          {selectedConfigs.length === folderConfigs.length ? t("取消全选") : t("全选")}
+        </button>
+      </div>
+      <ul className="compose-folder-list">
+        {folderConfigs.map(config => <li key={config.filename}>
+          <label><input type="checkbox" checked={config.selected} onChange={event => {
+            const selected = event.target.checked
+            setFolderConfigs(configs => configs.map(item => item.filename === config.filename ? { ...item, selected } : item))
+          }}/><span>{config.filename}</span></label>
+          {config.error && <p className="resource-error">{config.error}</p>}
+        </li>)}
+      </ul>
+    </fieldset>
+    <div className="compose-folder-toolbar">
+      <button type="submit" className="primary-button" disabled={!!busy || !selectedConfigs.length}>{t("批量导入（{0}）", selectedConfigs.length)}</button>
+      <button type="button" className="secondary-button" disabled={!!busy} onClick={() => setFolderConfigs([])}>{t("取消")}</button>
+    </div>
+  </form>}{projects?.length ? <div className="project-grid">{projects.map(project => { const imageLine = project.yaml.split('\n').find(line => line.includes('image:')) || ''; const image = imageLine.split('image:')[1]?.trim() || ''; const related = containers.filter(item => item.project === project.name); return <article className="project-card" key={project.name}><div className="project-title"><FileCode2 size={18}/><strong title={project.name}>{project.name}</strong></div><p>{t("最后更新")} {new Date(project.updatedAt).toLocaleString(language)}</p><code title={image || undefined}>{image || t("Compose 配置已保存")}</code><p className="project-relations">{project.importedOnly ? t("已导入，待部署") : related.length ? t("关联容器：{0}", related.map(item => item.name).join('、')) : t("当前没有关联容器")}</p><div className="project-actions"><button className="secondary-button" disabled={!!busy} onClick={() => edit(project.name)}>{project.importedOnly ? t("编辑并部署") : t("编辑")}</button>{!project.importedOnly && <><button className="secondary-button" disabled={!!busy} onClick={() => check(project.name, image)}>{t("检查更新")}</button><button className="secondary-button" disabled={!!busy} onClick={() => action(project.name, 'start')}>{t("启动")}</button><button className="secondary-button" disabled={!!busy} onClick={() => action(project.name, 'stop')}>{t("停止")}</button><button className="secondary-button" disabled={!!busy} onClick={() => action(project.name, 'update')}>{t("更新")}</button><button className="secondary-button" disabled={!!busy} onClick={() => action(project.name, 'rollback')}>{t("回滚")}</button></>}{project.importedOnly && <button className="secondary-button" disabled={!!busy} onClick={() => deleteImport(project.name)}>{t("删除")}</button>}<button className="secondary-button" disabled={!!busy} onClick={() => publishProject(project, related)}>{t("发布到应用导航")}</button><a className="secondary-button" href={`/api/projects/${encodeURIComponent(project.name)}/export`}>{t("导出")}</a></div></article>})}</div> : <div className="panel compose-empty"><FileCode2 size={25}/><h2>{projects === null ? t("读取项目中…") : t("还没有 Compose 项目")}</h2><p>{t("通过部署器启动第一个应用，配置会保存在 Dockdog 数据目录。")}</p><button className="secondary-button" onClick={openAgent}>{t("Agent 部署")} <ArrowUpRight size={14}/></button></div>}</div>
 }
 function DeployPage({ initial, close, done, openLauncher }) {
   const [name, setName] = useState(initial.name), [yaml, setYaml] = useState(initial.yaml), [environment, setEnvironment] = useState(initial.environment || ''), [override, setOverride] = useState(initial.override || ''), [error, setError] = useState(''), [saving, setSaving] = useState(false), [job, setJob] = useState(null)

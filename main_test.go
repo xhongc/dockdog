@@ -13,6 +13,20 @@ import (
 	"time"
 )
 
+func TestNormalizeComposeSeparatesDockerWarnings(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DOCKDOG_DATA_DIR", dir)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	dockerPath := filepath.Join(dir, "docker")
+	if err := os.WriteFile(dockerPath, []byte("#!/bin/sh\nprintf 'time=now level=warning\\n' >&2\nprintf '{\"services\":{}}\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	result, err := buildComposePreflight("test-app", "services: {}")
+	if err != nil || !result.Valid {
+		t.Fatalf("preflight = %+v, %v", result, err)
+	}
+}
+
 func TestAppRoutesServePageOnRefresh(t *testing.T) {
 	handler := appRoutes(fstest.MapFS{
 		"index.html":    {Data: []byte("app entry")},
@@ -691,5 +705,120 @@ func TestProjectComposeConfigPersistsAndRollsBackTogether(t *testing.T) {
 	environment, override, err = projectComposeConfig("demo")
 	if err != nil || environment != firstEnv || override != firstOverride {
 		t.Fatalf("rolled back config = %q, %q, err = %v", environment, override, err)
+	}
+}
+
+func TestComposeImportCreatesPendingProjectWithoutDeploying(t *testing.T) {
+	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
+	t.Setenv("DOCKDOG_PASSWORD", "secret")
+	bin := t.TempDir()
+	dockerPath := filepath.Join(bin, "docker")
+	if err := os.WriteFile(dockerPath, []byte("#!/bin/sh\ncase \" $* \" in\n  *' config --format json ') echo '{\"services\":{\"app\":{\"image\":\"nginx:alpine\"}}}' ;;\n  *) echo 'unexpected Docker command' >&2; exit 1 ;;\nesac\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	token := createSession()
+	defer revokeSession(token)
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.AddCookie(&http.Cookie{Name: "dockdog_session", Value: token})
+		response := httptest.NewRecorder()
+		api(response, req)
+		return response
+	}
+	body := `{"name":"pending","yaml":"services: {app: {image: nginx:alpine}}","environment":"KEY=value","override":"services: {app: {restart: always}}"}`
+	if response := request(http.MethodPost, "/api/projects/import", body); response.Code != http.StatusCreated {
+		t.Fatalf("import returned %d: %s", response.Code, response.Body)
+	}
+	if response := request(http.MethodPost, "/api/projects/import", body); response.Code != http.StatusConflict {
+		t.Fatalf("duplicate returned %d: %s", response.Code, response.Body)
+	}
+	projects, err := listProjects()
+	if err != nil || len(projects) != 1 || !projects[0].ImportedOnly || projects[0].AutoUpdate {
+		t.Fatalf("unexpected card state: %#v, %v", projects, err)
+	}
+	env, override, err := projectComposeConfig("pending")
+	if err != nil || env != "KEY=value" || override != "services: {app: {restart: always}}" {
+		t.Fatalf("companion config missing: %q, %q, %v", env, override, err)
+	}
+	if previous, err := previousDeployedYAML("pending"); err != nil || previous != "" {
+		t.Fatalf("import unexpectedly has a deployed version: %q, %v", previous, err)
+	}
+	job, err := newJob("compose-deploy", "pending")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := updateJob(job.ID, "running", "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := finishDeployment(job.ID, "pending", projects[0].YAML, env, override); err != nil {
+		t.Fatal(err)
+	}
+	projects, err = listProjects()
+	if err != nil || len(projects) != 1 || projects[0].ImportedOnly {
+		t.Fatalf("deployment did not clear pending state: %#v, %v", projects, err)
+	}
+	if err := rollbackProject("pending"); err == nil {
+		t.Fatal("pending configuration became a rollback target")
+	}
+	if response := request(http.MethodDelete, "/api/projects/pending", ""); response.Code != http.StatusConflict {
+		t.Fatalf("delete deployed project returned %d: %s", response.Code, response.Body)
+	}
+	draftBody := strings.Replace(body, `"pending"`, `"discard"`, 1)
+	if response := request(http.MethodPost, "/api/projects/import", draftBody); response.Code != http.StatusCreated {
+		t.Fatalf("import returned %d: %s", response.Code, response.Body)
+	}
+	hostFile := filepath.Join(projectDir(), "discard", "data.txt")
+	if err := os.WriteFile(hostFile, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if response := request(http.MethodDelete, "/api/projects/discard", ""); response.Code != http.StatusOK {
+		t.Fatalf("delete imported project returned %d: %s", response.Code, response.Body)
+	}
+	if response := request(http.MethodGet, "/api/projects/discard/config", ""); response.Code != http.StatusNotFound {
+		t.Fatalf("deleted config returned %d: %s", response.Code, response.Body)
+	}
+	projects, err = listProjects()
+	if err != nil || len(projects) != 1 || projects[0].Name != "pending" {
+		t.Fatalf("unexpected projects after deletion: %#v, %v", projects, err)
+	}
+	if contents, err := os.ReadFile(hostFile); err != nil || string(contents) != "keep" {
+		t.Fatalf("delete touched host file: %q, %v", contents, err)
+	}
+}
+
+func TestLauncherPublicationAPI(t *testing.T) {
+	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
+	t.Setenv("DOCKDOG_PASSWORD", "secret")
+	token := createSession()
+	defer revokeSession(token)
+	request := func(method, body string, withSession bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/launcher/publications", strings.NewReader(body))
+		if withSession {
+			req.AddCookie(&http.Cookie{Name: "dockdog_session", Value: token})
+		}
+		response := httptest.NewRecorder()
+		api(response, req)
+		return response
+	}
+	payload := `{"name":"Music","url":"http://nas.local:8096","group":"媒体","iconName":"music"}`
+	if response := request(http.MethodPost, payload, false); response.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated publish returned %d", response.Code)
+	}
+	if response := request(http.MethodPost, `{"name":"Bad","url":"ftp://nas.local"}`, true); response.Code != http.StatusBadRequest {
+		t.Fatalf("invalid URL returned %d", response.Code)
+	}
+	for range 2 {
+		if response := request(http.MethodPost, payload, true); response.Code != http.StatusCreated {
+			t.Fatalf("publish returned %d: %s", response.Code, response.Body)
+		}
+	}
+	response := request(http.MethodGet, "", true)
+	var result struct{ Apps []publishedApp }
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Apps) != 1 || result.Apps[0].URL != "http://nas.local:8096/" || result.Apps[0].Group != "媒体" || result.Apps[0].IconName != "music" {
+		t.Fatalf("unexpected app list: %+v", result.Apps)
 	}
 }

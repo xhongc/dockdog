@@ -69,3 +69,16 @@ export async function prepareComposeImport({ name, yaml, environment, override }
   }
   return config
 }
+
+export async function importComposeBatch(candidates, save) {
+  const results = new Map()
+  for (const candidate of candidates) {
+    try {
+      await save(await prepareComposeImport(candidate))
+      results.set(candidate.filename, { imported: true })
+    } catch (error) {
+      results.set(candidate.filename, { imported: false, error: error.message })
+    }
+  }
+  return results
+}

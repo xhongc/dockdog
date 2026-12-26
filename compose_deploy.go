@@ -12,6 +12,83 @@ import (
 	"time"
 )
 
+func importComposeProject(req composeRequest) (project, int, error) {
+	if !validProjectName(req.Name) {
+		return project{}, http.StatusBadRequest, fmt.Errorf("项目名称无效")
+	}
+	unlock := lockComposeProject(req.Name)
+	defer unlock()
+	exists, err := managedProjectExists(req.Name)
+	if err != nil {
+		return project{}, http.StatusInternalServerError, err
+	}
+	if exists {
+		return project{}, http.StatusConflict, fmt.Errorf("项目 %s 已存在", req.Name)
+	}
+	if _, err := normalizeComposeYAML(req.Name, req.YAML, req.Environment, req.Override); err != nil {
+		return project{}, http.StatusBadRequest, err
+	}
+	db, err := database()
+	if err != nil {
+		return project{}, http.StatusInternalServerError, err
+	}
+	now := time.Now().UTC()
+	result, err := db.Exec(`INSERT INTO projects(name,yaml,environment,override_yaml,updated_at,imported_only)
+		VALUES(?,?,?,?,?,1) ON CONFLICT(name) DO NOTHING`, req.Name, req.YAML, req.Environment, req.Override, now.UnixNano())
+	if err != nil {
+		return project{}, http.StatusInternalServerError, err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return project{}, http.StatusInternalServerError, err
+	}
+	if count == 0 {
+		return project{}, http.StatusConflict, fmt.Errorf("项目 %s 已存在", req.Name)
+	}
+	return project{Name: req.Name, YAML: redactYAML(req.YAML), UpdatedAt: now, ImportedOnly: true}, http.StatusCreated, nil
+}
+
+func deleteImportedComposeProject(name string) (int, error) {
+	if !validProjectName(name) {
+		return http.StatusBadRequest, fmt.Errorf("项目名称无效")
+	}
+	unlock := lockComposeProject(name)
+	defer unlock()
+	db, err := database()
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+	result, err := db.Exec(`DELETE FROM projects WHERE name=? AND imported_only=1`, name)
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+	if count == 0 {
+		exists, err := managedProjectExists(name)
+		if err != nil {
+			return http.StatusInternalServerError, err
+		}
+		if exists {
+			return http.StatusConflict, fmt.Errorf("只能通过此操作删除尚未部署的项目")
+		}
+		return http.StatusNotFound, fmt.Errorf("项目不存在: %s", name)
+	}
+	return http.StatusOK, nil
+}
+
+func previousDeployedYAML(name string) (string, error) {
+	db, err := database()
+	if err != nil {
+		return "", err
+	}
+	var yaml string
+	err = db.QueryRow(`SELECT CASE WHEN imported_only=0 THEN yaml ELSE '' END FROM projects WHERE name=?`, name).Scan(&yaml)
+	return yaml, err
+}
+
 // beginComposeDeployment validates a Compose request, creates a deployment job
 // and starts it in the background. Both the HTTP API and the deploy_project
 // agent tool use this single entry point so their safety checks cannot drift.
@@ -60,9 +137,13 @@ func beginComposeDeployment(req composeRequest) (int, map[string]any) {
 			_ = updateJob(item.ID, "failed", "项目已存在，需要确认替换", fmt.Errorf("替换现有项目需要明确确认"))
 			return
 		}
+		if result.ProjectExists && !projectExists {
+			_ = updateJob(item.ID, "failed", "项目已删除", fmt.Errorf("部署前项目已被删除"))
+			return
+		}
 		previousYAML := ""
 		if projectExists {
-			previousYAML, err = projectYAML(name)
+			previousYAML, err = previousDeployedYAML(name)
 			if err != nil {
 				_ = updateJob(item.ID, "failed", "读取原项目配置失败", err)
 				return
@@ -91,29 +172,29 @@ func beginComposeDeployment(req composeRequest) (int, map[string]any) {
 		}
 		progressMu.Unlock()
 		if runErr != nil {
-			err = restoreComposeRuntime(name, req.YAML, previousYAML, projectExists, runErr, req.Environment, req.Override)
+			err = restoreComposeRuntime(name, req.YAML, previousYAML, previousYAML != "", runErr, req.Environment, req.Override)
 			if persistErr := updateJob(item.ID, "failed", "部署失败", err); persistErr != nil {
 				log.Printf("deployment %s: could not persist failure: %v", item.ID, persistErr)
 			}
 			return
 		}
 		if err := ctx.Err(); err != nil {
-			_ = updateJob(item.ID, "failed", "部署已取消", restoreComposeRuntime(name, req.YAML, previousYAML, projectExists, err, req.Environment, req.Override))
+			_ = updateJob(item.ID, "failed", "部署已取消", restoreComposeRuntime(name, req.YAML, previousYAML, previousYAML != "", err, req.Environment, req.Override))
 			return
 		}
 		if err := updateJob(item.ID, "running", "保存项目配置", nil); err != nil {
-			failure := restoreComposeRuntime(name, req.YAML, previousYAML, projectExists, err, req.Environment, req.Override)
+			failure := restoreComposeRuntime(name, req.YAML, previousYAML, previousYAML != "", err, req.Environment, req.Override)
 			if persistErr := updateJob(item.ID, "failed", "保存任务状态失败", failure); persistErr != nil {
 				log.Printf("deployment %s: could not persist failure: %v", item.ID, persistErr)
 			}
 			return
 		}
 		if err := ctx.Err(); err != nil {
-			_ = updateJob(item.ID, "failed", "部署已取消", restoreComposeRuntime(name, req.YAML, previousYAML, projectExists, err, req.Environment, req.Override))
+			_ = updateJob(item.ID, "failed", "部署已取消", restoreComposeRuntime(name, req.YAML, previousYAML, previousYAML != "", err, req.Environment, req.Override))
 			return
 		}
 		if err := finishDeployment(item.ID, name, req.YAML, req.Environment, req.Override); err != nil {
-			failure := restoreComposeRuntime(name, req.YAML, previousYAML, projectExists, err, req.Environment, req.Override)
+			failure := restoreComposeRuntime(name, req.YAML, previousYAML, previousYAML != "", err, req.Environment, req.Override)
 			if persistErr := updateJob(item.ID, "failed", "项目保存失败", failure); persistErr != nil {
 				log.Printf("deployment %s: could not persist failure: %v", item.ID, persistErr)
 			}

@@ -598,7 +598,7 @@ func checkProjectUpdates(apply, automatic bool, jobID string) error {
 	updaterMu.Unlock()
 	var failures []string
 	for _, project := range projects {
-		if automatic && slices.Contains(settings.ExcludedProjects, project.Name) {
+		if project.ImportedOnly || (automatic && slices.Contains(settings.ExcludedProjects, project.Name)) {
 			continue
 		}
 		if err := checkProjectUpdate(project.Name, project.YAML, apply, settings.DelayMinutes, jobID); err != nil {

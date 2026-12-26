@@ -73,10 +73,11 @@ type composePreflight struct {
 }
 
 type project struct {
-	Name       string    `json:"name"`
-	UpdatedAt  time.Time `json:"updatedAt"`
-	YAML       string    `json:"yaml"`
-	AutoUpdate bool      `json:"autoUpdate"`
+	Name         string    `json:"name"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+	YAML         string    `json:"yaml"`
+	AutoUpdate   bool      `json:"autoUpdate"`
+	ImportedOnly bool      `json:"importedOnly,omitempty"`
 }
 
 type job struct {
@@ -213,6 +214,10 @@ func dockerWithTimeout(timeout time.Duration, args ...string) ([]byte, error) {
 }
 
 func dockerWithContext(parent context.Context, timeout time.Duration, args ...string) ([]byte, error) {
+	return runDocker(parent, timeout, false, args...)
+}
+
+func runDocker(parent context.Context, timeout time.Duration, stdoutOnly bool, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", args...)
@@ -222,9 +227,19 @@ func dockerWithContext(parent context.Context, timeout time.Duration, args ...st
 	}
 	defer cleanup()
 	cmd.Env = append(os.Environ(), "DOCKER_CONFIG="+configDir)
-	out, err := cmd.CombinedOutput()
+	var diagnostics bytes.Buffer
+	if stdoutOnly {
+		cmd.Stderr = &diagnostics
+	}
+	var out []byte
+	var err error
+	if stdoutOnly {
+		out, err = cmd.Output()
+	} else {
+		out, err = cmd.CombinedOutput()
+	}
 	if err != nil {
-		return nil, fmt.Errorf("docker %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
+		return nil, fmt.Errorf("docker %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)+"\n"+diagnostics.String()))
 	}
 	return out, nil
 }
@@ -1232,9 +1247,12 @@ func normalizeComposeYAML(name, content string, config ...string) ([]byte, error
 		args = append(args, "-f", overridePath)
 	}
 	args = append(args, "config", "--format", "json")
-	normalized, err := docker(args...)
+	normalized, err := runDocker(context.Background(), 45*time.Second, true, args...)
 	if err != nil {
 		return nil, fmt.Errorf("Compose 配置校验失败: %w", err)
+	}
+	if !json.Valid(normalized) {
+		return nil, fmt.Errorf("Compose 配置校验失败: Docker 未返回有效的 JSON")
 	}
 	return normalized, nil
 }
@@ -1565,7 +1583,7 @@ func listProjects() ([]project, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Query(`SELECT name,yaml,updated_at FROM projects ORDER BY name`)
+	rows, err := db.Query(`SELECT name,yaml,updated_at,imported_only FROM projects ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -1574,13 +1592,13 @@ func listProjects() ([]project, error) {
 	for rows.Next() {
 		var item project
 		var updatedAt int64
-		if err := rows.Scan(&item.Name, &item.YAML, &updatedAt); err != nil {
+		if err := rows.Scan(&item.Name, &item.YAML, &updatedAt, &item.ImportedOnly); err != nil {
 			return nil, err
 		}
 		item.UpdatedAt = time.Unix(0, updatedAt).UTC()
 		item.YAML = redactYAML(item.YAML)
 		updaterMu.Lock()
-		item.AutoUpdate = !slices.Contains(updater.Settings.ExcludedProjects, item.Name)
+		item.AutoUpdate = !item.ImportedOnly && !slices.Contains(updater.Settings.ExcludedProjects, item.Name)
 		updaterMu.Unlock()
 		projects = append(projects, item)
 	}
@@ -1925,6 +1943,26 @@ func api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		jsonResponse(w, map[string]any{"apps": apps}, http.StatusOK)
+		return
+	}
+	if path == "/launcher/publications" && r.Method == http.MethodPost {
+		var fields map[string]any
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&fields) != nil {
+			jsonResponse(w, map[string]string{"error": "应用设置无效"}, http.StatusBadRequest)
+			return
+		}
+		app, err := launcherAppFromArgs(fields)
+		if err != nil {
+			jsonResponse(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+			return
+		}
+		app, err = publishLauncherApp(app)
+		if err != nil {
+			jsonResponse(w, map[string]string{"error": "保存已发布应用失败"}, http.StatusInternalServerError)
+			return
+		}
+		recordAudit(r, "launcher.published", app.Name)
+		jsonResponse(w, app, http.StatusCreated)
 		return
 	}
 	if id, ok := strings.CutPrefix(path, "/launcher/publications/"); ok && (r.Method == http.MethodPatch || r.Method == http.MethodDelete) {
@@ -2538,6 +2576,21 @@ func api(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, map[string]bool{"ok": true}, http.StatusOK)
 		return
 	}
+	if path == "/projects/import" && r.Method == http.MethodPost {
+		var req composeRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&req); err != nil {
+			jsonResponse(w, map[string]string{"error": "Compose 请求无效"}, http.StatusBadRequest)
+			return
+		}
+		item, status, err := importComposeProject(req)
+		if err != nil {
+			jsonResponse(w, map[string]string{"error": err.Error()}, status)
+			return
+		}
+		recordAudit(r, "project.imported", item.Name)
+		jsonResponse(w, item, status)
+		return
+	}
 	if path == "/projects" && r.Method == http.MethodGet {
 		projects, err := listProjects()
 		if err != nil {
@@ -2565,6 +2618,16 @@ func api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		jsonResponse(w, map[string]bool{"autoUpdate": *req.AutoUpdate}, 200)
+		return
+	}
+	if name, ok := strings.CutPrefix(path, "/projects/"); ok && r.Method == http.MethodDelete {
+		status, err := deleteImportedComposeProject(name)
+		if err != nil {
+			jsonResponse(w, map[string]string{"error": err.Error()}, status)
+			return
+		}
+		recordAudit(r, "project.import_deleted", name)
+		jsonResponse(w, map[string]bool{"ok": true}, status)
 		return
 	}
 	if strings.HasPrefix(path, "/projects/") && r.Method == http.MethodGet {
