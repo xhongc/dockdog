@@ -9,7 +9,8 @@ FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
-COPY go.mod go.sum main.go store.go updater.go registry.go resource_ops.go admin.go backup.go ai.go agent.go ./
+COPY go.mod go.sum main.go store.go updater.go registry.go resource_ops.go admin.go backup.go ai.go agent.go agent_api.go agent_tools.go compose_deploy.go ./
+COPY internal ./internal
 COPY --from=frontend /src/web ./web
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w' -o /dockdog .
 

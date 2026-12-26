@@ -1672,6 +1672,9 @@ func systemInfo() map[string]any {
 
 func api(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api")
+	if handleAgentAPI(w, r, path) {
+		return
+	}
 	if handleAgentSessions(w, r, path) {
 		return
 	}
@@ -2567,110 +2570,8 @@ func api(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, map[string]string{"error": "compose yaml is required"}, 400)
 			return
 		}
-		result, err := buildComposePreflight(req.Name, req.YAML, req.Environment, req.Override)
-		if err != nil {
-			jsonResponse(w, map[string]string{"error": err.Error()}, 400)
-			return
-		}
-		if len(result.PortConflicts) > 0 {
-			jsonResponse(w, map[string]string{"error": "端口已被占用: " + strings.Join(result.PortConflicts, ", ")}, http.StatusConflict)
-			return
-		}
-		name := req.Name
-		if result.RequiresConfirmation && !req.Confirm {
-			jsonResponse(w, map[string]any{"error": "部署需要确认挂载路径或替换现有项目", "requiresConfirmation": true}, http.StatusConflict)
-			return
-		}
-		if result.ProjectExists && !req.Replace {
-			jsonResponse(w, map[string]any{"error": "替换现有项目需要明确确认", "requiresConfirmation": true}, http.StatusConflict)
-			return
-		}
-		item, err := newJob("compose-deploy", name)
-		if err != nil {
-			jsonResponse(w, map[string]string{"error": "创建部署任务失败: " + err.Error()}, http.StatusInternalServerError)
-			return
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		deployCancels.Store(item.ID, cancel)
-		go func(jobID, projectName, yaml, environment, override string, replace bool) {
-			defer cancel()
-			defer deployCancels.Delete(jobID)
-			unlock := lockComposeProject(projectName)
-			defer unlock()
-			if ctx.Err() != nil {
-				_ = updateJob(jobID, "failed", "部署已取消", context.Canceled)
-				return
-			}
-			projectExists, err := managedProjectExists(projectName)
-			if err != nil {
-				_ = updateJob(jobID, "failed", "读取项目状态失败", err)
-				return
-			}
-			if projectExists && !replace {
-				_ = updateJob(jobID, "failed", "项目已存在，需要确认替换", fmt.Errorf("替换现有项目需要明确确认"))
-				return
-			}
-			previousYAML := ""
-			if projectExists {
-				previousYAML, err = projectYAML(projectName)
-				if err != nil {
-					_ = updateJob(jobID, "failed", "读取原项目配置失败", err)
-					return
-				}
-			}
-			if err := updateJob(jobID, "running", "校验并启动 Compose", nil); err != nil {
-				log.Printf("deployment %s: could not persist running state: %v", jobID, err)
-				return
-			}
-			var logErr error
-			var progressMu sync.Mutex
-			progress := func(step, output string) {
-				progressMu.Lock()
-				defer progressMu.Unlock()
-				if logErr == nil {
-					logErr = appendJobLog(jobID, step, output)
-					if logErr != nil {
-						cancel()
-					}
-				}
-			}
-			runErr := runComposeProjectUnlockedContext(ctx, projectName, yaml, "deploy", progress, environment, override)
-			progressMu.Lock()
-			if logErr != nil {
-				runErr = fmt.Errorf("保存部署日志失败: %w", logErr)
-			}
-			progressMu.Unlock()
-			if runErr != nil {
-				err = restoreComposeRuntime(projectName, yaml, previousYAML, projectExists, runErr, environment, override)
-				if persistErr := updateJob(jobID, "failed", "部署失败", err); persistErr != nil {
-					log.Printf("deployment %s: could not persist failure: %v", jobID, persistErr)
-				}
-				return
-			}
-			if err := ctx.Err(); err != nil {
-				_ = updateJob(jobID, "failed", "部署已取消", restoreComposeRuntime(projectName, yaml, previousYAML, projectExists, err, environment, override))
-				return
-			}
-			if err := updateJob(jobID, "running", "保存项目配置", nil); err != nil {
-				failure := restoreComposeRuntime(projectName, yaml, previousYAML, projectExists, err, environment, override)
-				if persistErr := updateJob(jobID, "failed", "保存任务状态失败", failure); persistErr != nil {
-					log.Printf("deployment %s: could not persist failure: %v", jobID, persistErr)
-				}
-				return
-			}
-			if err := ctx.Err(); err != nil {
-				_ = updateJob(jobID, "failed", "部署已取消", restoreComposeRuntime(projectName, yaml, previousYAML, projectExists, err, environment, override))
-				return
-			}
-			if err := finishDeployment(jobID, projectName, yaml, environment, override); err != nil {
-				failure := restoreComposeRuntime(projectName, yaml, previousYAML, projectExists, err, environment, override)
-				if persistErr := updateJob(jobID, "failed", "项目保存失败", failure); persistErr != nil {
-					log.Printf("deployment %s: could not persist failure: %v", jobID, persistErr)
-				}
-				return
-			}
-		}(item.ID, name, req.YAML, req.Environment, req.Override, req.Replace)
-		jsonResponse(w, map[string]string{"id": item.ID, "jobId": item.ID, "project": name, "status": item.Status}, http.StatusAccepted)
+		status, body := beginComposeDeployment(req)
+		jsonResponse(w, body, status)
 		return
 	}
 	jsonResponse(w, map[string]string{"error": "not found"}, 404)

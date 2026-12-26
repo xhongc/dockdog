@@ -1,0 +1,528 @@
+package agent
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+// Common runtime errors. Handlers map these to HTTP status codes.
+var (
+	ErrSessionBusy        = errors.New("当前会话仍在执行或等待审批")
+	ErrNotAwaiting        = errors.New("该运行当前不在等待审批")
+	ErrApprovalExpired    = errors.New("待审批操作已过期，请重新发起")
+	ErrInvalidApproval    = errors.New("审批决定不完整")
+	ErrInvalidInput       = errors.New("输入无效")
+	ErrModelNotConfigured = errors.New("模型未配置")
+)
+
+// ModelFactory creates a model client from the current settings for each run.
+type ModelFactory func() (Model, string, error)
+
+// Input starts a new agent turn.
+type Input struct {
+	SessionID string
+	Message   string
+	Scopes    []Scope
+}
+
+type rawPending struct {
+	call PendingCall
+	args json.RawMessage
+}
+
+// Runtime is the agent orchestrator. It owns session exclusivity and the
+// memory-only raw arguments for calls waiting on human approval.
+type Runtime struct {
+	store         Store
+	registry      *Registry
+	models        ModelFactory
+	systemPrompt  string
+	maxIterations int
+
+	mu      sync.Mutex
+	pending map[string][]rawPending
+	scopes  map[string][]Scope
+	busy    map[string]bool
+}
+
+const defaultSystemPrompt = `你是 Dockdog 的 NAS Docker 运维 Agent。Dockdog 运行在 NAS 上，通过一组受控工具管理容器、Compose 项目、镜像、数据卷、网络、端口和自动化任务。
+
+工作规则：
+1. 先使用只读工具了解现状，再决定操作；不要凭空断言容器、项目、端口或任务的状态。
+2. 只在确实需要改变系统时调用写工具。高风险工具会暂停并请求用户审批；在工具返回成功结果之前，绝不能声称已经执行、部署或修复。
+3. 工具失败时读取错误、修正参数或向用户说明原因，不要反复执行同一个失败调用。
+4. 不要索取、复述或写入密码、Token、API Key 等秘密。Compose 需要秘密时使用清晰的占位符，并提醒用户到部署编辑器补全；不要把秘密写进回复。
+5. 只使用用户明确要求的宿主机端口和目录。生成 Compose 时优先使用命名卷，不要加入 privileged、host 网络、Docker socket 或危险挂载。
+6. 最终回复简洁说明：做了什么、工具返回了什么、还需要用户决定或检查什么。跟随用户的语言回复。
+7. 只有当用户要求部署或修改 Compose 时才生成配置。部署前必须先调用 preflight_compose，把校验结果作为调用 deploy_project 的依据。`
+
+// NewRuntime wires the registry, model factory and store together.
+func NewRuntime(store Store, registry *Registry, models ModelFactory) *Runtime {
+	return &Runtime{
+		store: store, registry: registry, models: models, systemPrompt: defaultSystemPrompt,
+		maxIterations: 8, pending: map[string][]rawPending{}, scopes: map[string][]Scope{}, busy: map[string]bool{},
+	}
+}
+
+// Registry exposes the runtime registry to HTTP handlers.
+func (r *Runtime) Registry() *Registry { return r.registry }
+
+// SetMaxIterations is primarily useful for tests and bounded deployments.
+func (r *Runtime) SetMaxIterations(value int) {
+	if value > 0 {
+		r.maxIterations = value
+	}
+}
+
+var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+
+func newID(bytesCount int) string {
+	buffer := make([]byte, bytesCount)
+	if _, err := rand.Read(buffer); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(buffer)
+}
+
+// Start creates a run, persists it and executes it in the background. It returns
+// as soon as the run is queued; callers poll GetRun for terminal states.
+func (r *Runtime) Start(input Input) (*Run, error) {
+	message := strings.TrimSpace(input.Message)
+	if message == "" {
+		return nil, fmt.Errorf("%w: 请输入要交给 Agent 的任务", ErrInvalidInput)
+	}
+	if utf8.RuneCountInString(message) > 8000 {
+		return nil, fmt.Errorf("%w: 任务描述不能超过 8000 个字符", ErrInvalidInput)
+	}
+	sessionID := strings.TrimSpace(input.SessionID)
+	if sessionID == "" {
+		sessionID = newID(12)
+	} else if !sessionIDPattern.MatchString(sessionID) {
+		return nil, fmt.Errorf("%w: sessionId 格式无效", ErrInvalidInput)
+	}
+	model, modelName, err := r.models()
+	if err != nil {
+		return nil, err
+	}
+
+	r.mu.Lock()
+	if r.busy[sessionID] {
+		r.mu.Unlock()
+		return nil, ErrSessionBusy
+	}
+	history := []Message{}
+	if input.SessionID != "" {
+		latest, loadErr := r.store.Latest(sessionID)
+		if loadErr == nil {
+			if IsActive(latest.Status) {
+				r.mu.Unlock()
+				return nil, ErrSessionBusy
+			}
+			history = trimHistory(latest.Messages, 30)
+		} else if !errors.Is(loadErr, ErrRunNotFound) {
+			r.mu.Unlock()
+			return nil, fmt.Errorf("读取会话历史失败: %w", loadErr)
+		}
+	}
+	now := time.Now().UTC()
+	run := &Run{
+		ID: newID(12), SessionID: sessionID, Status: StatusQueued, Prompt: message, Model: modelName,
+		Steps: []Step{}, CreatedAt: now, UpdatedAt: now,
+	}
+	run.Messages = append(history, Message{Role: "user", Content: message})
+	scopes := append([]Scope(nil), input.Scopes...)
+	r.busy[sessionID] = true
+	r.scopes[run.ID] = scopes
+	r.mu.Unlock()
+
+	if err := r.store.Save(run); err != nil {
+		r.release(run.ID, sessionID)
+		return nil, err
+	}
+	go r.execute(run.ID, model, scopes, false, nil)
+	return run.Clone(), nil
+}
+
+// Approve records decisions for every pending call and resumes the run.
+func (r *Runtime) Approve(runID string, decisions map[string]bool) (*Run, error) {
+	model, _, err := r.models()
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	rawItems, ok := r.pending[runID]
+	if !ok || len(rawItems) == 0 {
+		r.mu.Unlock()
+		return nil, ErrApprovalExpired
+	}
+	scopes := append([]Scope(nil), r.scopes[runID]...)
+	r.mu.Unlock()
+
+	run, err := r.store.Get(runID)
+	if err != nil {
+		return nil, err
+	}
+	if run.Status != StatusAwaitingApproval {
+		return nil, ErrNotAwaiting
+	}
+	for _, item := range rawItems {
+		if _, exists := decisions[item.call.ID]; !exists {
+			return nil, fmt.Errorf("%w: 缺少 %s 的决定", ErrInvalidApproval, item.call.ID)
+		}
+	}
+	run.Status = StatusQueued
+	run.Pending = nil
+	run.UpdatedAt = time.Now().UTC()
+	if err := r.store.Save(run); err != nil {
+		return nil, err
+	}
+	copied := append([]rawPending(nil), rawItems...)
+	go r.execute(runID, model, scopes, true, decisionsFor(copied, decisions))
+	return run.Clone(), nil
+}
+
+func decisionsFor(items []rawPending, decisions map[string]bool) map[string]bool {
+	result := make(map[string]bool, len(items))
+	for _, item := range items {
+		result[item.call.ID] = decisions[item.call.ID]
+	}
+	return result
+}
+
+// GetRun returns the latest persisted state of one run.
+func (r *Runtime) GetRun(id string) (*Run, error) { return r.store.Get(id) }
+
+// ListRuns lists runs for the workbench and external clients.
+func (r *Runtime) ListRuns(sessionID string, limit int) ([]Run, error) {
+	return r.store.List(sessionID, limit)
+}
+
+func (r *Runtime) release(runID, sessionID string) {
+	r.mu.Lock()
+	delete(r.pending, runID)
+	delete(r.scopes, runID)
+	delete(r.busy, sessionID)
+	r.mu.Unlock()
+}
+
+func (r *Runtime) execute(runID string, model Model, scopes []Scope, resume bool, decisions map[string]bool) {
+	run, err := r.store.Get(runID)
+	if err != nil {
+		r.release(runID, "")
+		return
+	}
+	sessionID := run.SessionID
+	finished := false
+	defer func() {
+		if !finished {
+			// A panic or unrecoverable persistence error must not leave the session locked.
+			r.release(runID, sessionID)
+		}
+	}()
+
+	if resume {
+		r.mu.Lock()
+		rawItems := append([]rawPending(nil), r.pending[runID]...)
+		delete(r.pending, runID)
+		r.mu.Unlock()
+		if len(rawItems) == 0 {
+			r.fail(run, sessionID, "待审批操作已过期，请重新发起。")
+			finished = true
+			return
+		}
+		for _, item := range rawItems {
+			decision, exists := decisions[item.call.ID]
+			if !exists {
+				r.fail(run, sessionID, "审批决定不完整，请重新发起。")
+				finished = true
+				return
+			}
+			if !decision {
+				r.setStep(run, item.call.ID, StepRejected, nil, "用户拒绝了该操作")
+				run.Messages = append(run.Messages, Message{Role: "tool", ToolCallID: item.call.ID, Name: item.call.Name, Content: encodeToolResult(nil, errors.New("用户拒绝了该操作"))})
+				continue
+			}
+			result, execErr := r.registry.Execute(context.Background(), item.call.Name, item.args)
+			r.recordToolOutcome(run, item.call.ID, item.call.Name, result, execErr)
+		}
+	}
+
+	run.Status = StatusRunning
+	run.Error = ""
+	run.UpdatedAt = time.Now().UTC()
+	if err := r.store.Save(run); err != nil {
+		r.fail(run, sessionID, "保存运行状态失败: "+err.Error())
+		finished = true
+		return
+	}
+	tools := r.registry.FunctionDefinitions(scopes)
+
+	for iteration := 0; iteration < r.maxIterations; iteration++ {
+		modelMessages := make([]Message, 0, len(run.Messages)+1)
+		modelMessages = append(modelMessages, Message{Role: "system", Content: r.systemPrompt})
+		modelMessages = append(modelMessages, run.Messages...)
+		response, chatErr := model.Chat(context.Background(), ChatRequest{Model: run.Model, Messages: modelMessages, Tools: tools})
+		if chatErr != nil {
+			r.fail(run, sessionID, "模型调用失败: "+chatErr.Error())
+			finished = true
+			return
+		}
+		assistant := response.Message
+		assistant.Role = "assistant"
+		rawCalls := normalizeToolCalls(assistant.ToolCalls, iteration)
+		assistant.ToolCalls = sanitizeToolCalls(rawCalls)
+		run.Messages = append(run.Messages, assistant)
+
+		if len(rawCalls) == 0 {
+			run.Reply = strings.TrimSpace(assistant.Content)
+			if run.Reply == "" {
+				run.Reply = "任务已处理完成。"
+			}
+			run.Status = StatusCompleted
+			run.Error = ""
+			run.Pending = nil
+			run.UpdatedAt = time.Now().UTC()
+			if err := r.store.Save(run); err != nil {
+				r.release(runID, sessionID)
+				return
+			}
+			finished = true
+			r.release(runID, sessionID)
+			return
+		}
+
+		pendingCalls := make([]PendingCall, 0)
+		rawItems := make([]rawPending, 0)
+		allowed := scopeSet(scopes)
+		for _, call := range rawCalls {
+			args := json.RawMessage(call.Function.Arguments)
+			tool, lookup := r.registry.Get(call.Function.Name)
+			title := call.Function.Name
+			if lookup {
+				title = tool.Title
+			}
+			step := Step{
+				Kind: "tool", CallID: call.ID, Name: call.Function.Name, Title: title, Status: StepPending,
+				Arguments: RedactArguments(args), UpdatedAt: time.Now().UTC(),
+			}
+			if lookup {
+				step.Risk, step.Scope = tool.Risk, tool.Scope
+			}
+			if !lookup {
+				message := fmt.Sprintf("工具 %s 不存在", call.Function.Name)
+				step.Status, step.Error = StepError, message
+				run.Steps = append(run.Steps, step)
+				run.Messages = append(run.Messages, toolMessage(call, nil, errors.New(message)))
+				continue
+			}
+			if !allowed[tool.Scope] {
+				message := fmt.Sprintf("当前调用方没有 %s 权限", tool.Scope)
+				step.Status, step.Error = StepError, message
+				run.Steps = append(run.Steps, step)
+				run.Messages = append(run.Messages, toolMessage(call, nil, errors.New(message)))
+				continue
+			}
+			if _, validationErr := r.registry.ValidateCall(call.Function.Name, args); validationErr != nil {
+				step.Status, step.Error = StepError, validationErr.Error()
+				run.Steps = append(run.Steps, step)
+				run.Messages = append(run.Messages, toolMessage(call, nil, validationErr))
+				continue
+			}
+			if tool.Risk != RiskLow {
+				var preview any
+				if tool.Inspect != nil {
+					var inspectErr error
+					preview, inspectErr = tool.Inspect(context.Background(), args)
+					if inspectErr != nil {
+						step.Status, step.Error = StepError, inspectErr.Error()
+						run.Steps = append(run.Steps, step)
+						run.Messages = append(run.Messages, toolMessage(call, nil, inspectErr))
+						continue
+					}
+				}
+				step.Preview = preview
+				run.Steps = append(run.Steps, step)
+				pendingCalls = append(pendingCalls, PendingCall{
+					ID: call.ID, Name: tool.Name, Title: tool.Title, Description: tool.Description,
+					Risk: tool.Risk, Arguments: step.Arguments, Preview: decodePreview(preview),
+				})
+				rawItems = append(rawItems, rawPending{call: PendingCall{ID: call.ID, Name: tool.Name}, args: args})
+				continue
+			}
+			result, execErr := r.registry.Execute(context.Background(), tool.Name, args)
+			run.Steps = append(run.Steps, step)
+			r.recordToolOutcome(run, call.ID, tool.Name, result, execErr)
+		}
+
+		if len(pendingCalls) > 0 {
+			r.mu.Lock()
+			r.pending[runID] = rawItems
+			r.mu.Unlock()
+			run.Pending = pendingCalls
+			run.Status = StatusAwaitingApproval
+			run.UpdatedAt = time.Now().UTC()
+			if err := r.store.Save(run); err != nil {
+				r.fail(run, sessionID, "保存审批请求失败: "+err.Error())
+				finished = true
+				return
+			}
+			// busy and pending stay set while waiting for approval; mark the
+			// deferred cleanup as handled so it does not release the session.
+			finished = true
+			return
+		}
+		run.UpdatedAt = time.Now().UTC()
+		if err := r.store.Save(run); err != nil {
+			r.fail(run, sessionID, "保存运行记录失败: "+err.Error())
+			finished = true
+			return
+		}
+	}
+
+	r.fail(run, sessionID, fmt.Sprintf("已达到最大工具调用轮数（%d），请把任务拆小后重试。", r.maxIterations))
+	finished = true
+}
+
+func normalizeToolCalls(calls []ToolCall, iteration int) []ToolCall {
+	result := make([]ToolCall, len(calls))
+	seen := map[string]bool{}
+	for index, call := range calls {
+		copy := call
+		copy.Type = "function"
+		if strings.TrimSpace(copy.ID) == "" || seen[copy.ID] {
+			copy.ID = fmt.Sprintf("call_%d_%d_%s", iteration, index, newID(3))
+		}
+		seen[copy.ID] = true
+		if strings.TrimSpace(copy.Function.Arguments) == "" {
+			copy.Function.Arguments = "{}"
+		}
+		result[index] = copy
+	}
+	return result
+}
+
+func (r *Runtime) setStep(run *Run, callID, status string, result any, errText string) {
+	for index := range run.Steps {
+		if run.Steps[index].CallID == callID {
+			run.Steps[index].Status = status
+			if result != nil {
+				run.Steps[index].Result = decodePreview(result)
+			}
+			run.Steps[index].Error = errText
+			run.Steps[index].UpdatedAt = time.Now().UTC()
+			return
+		}
+	}
+}
+
+func (r *Runtime) recordToolOutcome(run *Run, callID, name string, result any, execErr error) {
+	if execErr != nil {
+		r.setStep(run, callID, StepError, nil, execErr.Error())
+	} else {
+		r.setStep(run, callID, StepCompleted, compactJSON(result, 8000), "")
+	}
+	run.Messages = append(run.Messages, toolMessage(ToolCall{ID: callID, Function: FunctionCall{Name: name}}, result, execErr))
+}
+
+func toolMessage(call ToolCall, result any, err error) Message {
+	return Message{Role: "tool", ToolCallID: call.ID, Name: call.Function.Name, Content: encodeToolResult(result, err)}
+}
+
+func encodeToolResult(result any, err error) string {
+	payload := map[string]any{"ok": err == nil}
+	if err != nil {
+		payload["error"] = err.Error()
+	} else {
+		payload["result"] = result
+	}
+	data, marshalErr := json.Marshal(payload)
+	if marshalErr != nil {
+		return `{"ok":false,"error":"结果无法序列化"}`
+	}
+	return truncateText(string(data), 24000)
+}
+
+func decodePreview(value any) any {
+	if value == nil {
+		return nil
+	}
+	data, err := json.Marshal(value)
+	if err != nil || len(data) > 8000 {
+		data = compactJSON(value, 8000)
+	}
+	var decoded any
+	if json.Unmarshal(data, &decoded) != nil {
+		return string(data)
+	}
+	return decoded
+}
+
+func (r *Runtime) fail(run *Run, sessionID, message string) {
+	run.Status = StatusFailed
+	run.Error = message
+	run.Reply = ""
+	run.Pending = nil
+	run.UpdatedAt = time.Now().UTC()
+	_ = r.store.Save(run)
+	r.release(run.ID, sessionID)
+}
+
+// trimHistory returns at most limit messages for the next model call. It drops
+// unresolved tool calls and orphaned tool results so a previous crash or
+// rejected approval can never produce an invalid chat transcript.
+func trimHistory(messages []Message, limit int) []Message {
+	if len(messages) == 0 {
+		return nil
+	}
+	clean := make([]Message, 0, len(messages))
+	for index := 0; index < len(messages); {
+		message := messages[index]
+		if message.Role == "tool" { // orphan result without its assistant call
+			index++
+			continue
+		}
+		if message.Role != "assistant" || len(message.ToolCalls) == 0 {
+			clean = append(clean, message)
+			index++
+			continue
+		}
+		needed := make(map[string]bool, len(message.ToolCalls))
+		for _, call := range message.ToolCalls {
+			needed[call.ID] = true
+		}
+		next := index + 1
+		results := make([]Message, 0, len(needed))
+		for next < len(messages) && messages[next].Role == "tool" {
+			if needed[messages[next].ToolCallID] {
+				results = append(results, messages[next])
+				delete(needed, messages[next].ToolCallID)
+			}
+			next++
+		}
+		if len(needed) == 0 {
+			clean = append(clean, message)
+			clean = append(clean, results...)
+		}
+		index = next
+	}
+	start := 0
+	if len(clean) > limit {
+		start = len(clean) - limit
+	}
+	for start < len(clean) && clean[start].Role != "user" {
+		start++
+	}
+	if start >= len(clean) {
+		return nil
+	}
+	return append([]Message(nil), clean[start:]...)
+}

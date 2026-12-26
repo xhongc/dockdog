@@ -95,7 +95,18 @@ func database() (*sql.DB, error) {
 			sampled_at INTEGER NOT NULL
 		);
 		CREATE INDEX IF NOT EXISTS idx_metric_samples_time ON metric_samples(sampled_at);
-		CREATE INDEX IF NOT EXISTS idx_metric_samples_container_time ON metric_samples(container,sampled_at);`)
+		CREATE INDEX IF NOT EXISTS idx_metric_samples_container_time ON metric_samples(container,sampled_at);
+		CREATE TABLE IF NOT EXISTS agent_runs (
+			id TEXT PRIMARY KEY,
+			session_id TEXT NOT NULL,
+			status TEXT NOT NULL,
+			model TEXT NOT NULL DEFAULT '',
+			data TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_agent_runs_session_updated ON agent_runs(session_id, updated_at DESC);
+		CREATE INDEX IF NOT EXISTS idx_agent_runs_updated ON agent_runs(updated_at DESC);`)
 	}
 	if err != nil {
 		_ = db.Close()

@@ -24,18 +24,19 @@ function ThemeToggle({ theme, setTheme }) {
 function App() {
   const [containers, setContainers] = useState([]), [resourceStats, setResourceStats] = useState({}), [engineError, setEngineError] = useState(''), [loading, setLoading] = useState(true)
   const [theme, setTheme] = useState(savedTheme)
-  const [view, setCurrentView] = useState(location.pathname === '/launcher' ? 'launcher' : location.pathname === '/settings' ? 'settings' : 'overview'), [query, setQuery] = useState(''), [containerFilter, setContainerFilter] = useState('running'), [compose, setCompose] = useState(null), [deployReturn, setDeployReturn] = useState('overview'), [agentKey, setAgentKey] = useState(0), [logs, setLogs] = useState(null), [terminal, setTerminal] = useState(null), [toast, setToast] = useState('')
+  const viewFromPath = () => location.pathname === '/launcher' ? 'launcher' : location.pathname === '/settings' ? 'settings' : location.pathname === '/overview' ? 'overview' : 'agent'
+  const [view, setCurrentView] = useState(viewFromPath), [query, setQuery] = useState(''), [containerFilter, setContainerFilter] = useState('running'), [compose, setCompose] = useState(null), [deployReturn, setDeployReturn] = useState('overview'), [agentKey, setAgentKey] = useState(0), [logs, setLogs] = useState(null), [terminal, setTerminal] = useState(null), [toast, setToast] = useState('')
   const [authRequired, setAuthRequired] = useState(true), [authenticated, setAuthenticated] = useState(false), [sessionReady, setSessionReady] = useState(false), [dockerVersion, setDockerVersion] = useState(''), [storage, setStorage] = useState(null), [containerDetails, setContainerDetails] = useState(null), [containerActionBusy, setContainerActionBusy] = useState(false)
   const load = async () => { setLoading(true); try { const [data, resources] = await Promise.all([api('/api/summary'), api('/api/stats')]); setContainers(data.containers || []); setResourceStats(resources.stats || {}); setEngineError(data.error || '') } catch (error) { setEngineError(error.message) } finally { setLoading(false) } }
   const boot = async () => { try { const session = await api('/api/session'); setAuthRequired(session.required); setAuthenticated(session.authenticated); setSessionReady(true); if (!session.authenticated) return; const [system, disk] = await Promise.all([api('/api/system'), api('/api/storage')]); setDockerVersion(system.version || ''); setStorage(disk); await load() } catch (error) { setEngineError(error.message); setLoading(false); setSessionReady(true) } }
   const setView = next => {
-    const path = next === 'launcher' ? '/launcher' : next === 'settings' ? '/settings' : '/'
+    const path = next === 'agent' ? '/' : next === 'launcher' ? '/launcher' : next === 'settings' ? '/settings' : `/${next}`
     if (location.pathname !== path) history.pushState({}, '', path)
     setCurrentView(next)
   }
   useEffect(() => { boot() }, [])
   useEffect(() => { document.documentElement.dataset.theme = theme; try { localStorage.setItem(themeStorageKey, theme) } catch {} }, [theme])
-  useEffect(() => { const onPopState = () => setCurrentView(location.pathname === '/launcher' ? 'launcher' : location.pathname === '/settings' ? 'settings' : 'overview'); window.addEventListener('popstate', onPopState); return () => window.removeEventListener('popstate', onPopState) }, [])
+  useEffect(() => { const onPopState = () => setCurrentView(viewFromPath()); window.addEventListener('popstate', onPopState); return () => window.removeEventListener('popstate', onPopState) }, [])
   useEffect(() => { if (!authenticated) return undefined; const timer = setInterval(load, 15000); return () => clearInterval(timer) }, [authenticated])
   const running = containers.filter(item => item.state === 'running').length
   const filtered = useMemo(() => containers.filter(item => `${item.name} ${item.image} ${item.status}`.toLowerCase().includes(query.toLowerCase())), [containers, query])
@@ -49,18 +50,18 @@ function App() {
     try { await api(`/api/containers/${encodeURIComponent(containerDetails.id)}/${action}`, { method: 'POST' }); await load(); setContainerDetails(await api(`/api/containers/${encodeURIComponent(containerDetails.id)}/details`)) }
     catch (error) { setToast(error.message) } finally { setContainerActionBusy(false) }
   }
-  const logout = async () => { try { await api('/api/logout', { method: 'POST' }) } finally { setAuthenticated(false); setView('overview') } }
+  const logout = async () => { try { await api('/api/logout', { method: 'POST' }) } finally { setAuthenticated(false); setView('agent') } }
   const openDeploy = initial => { setDeployReturn(view); setCompose(initial || { name: 'dockdog-app', yaml: templates[0].compose }); setView('deploy') }
   if (!sessionReady) return <div className="login-shell" role="status">正在连接 Dockdog…</div>
   if (authRequired && !authenticated) return <Login onSuccess={() => { setAuthenticated(true); boot() }} />
   if (view === 'launcher') return <AppLauncher openConsole={() => setView('overview')} theme={theme} setTheme={setTheme} />
   return <div className="app-shell">
     <Sidebar view={view} setView={setView} storage={storage} logout={logout} theme={theme} setTheme={setTheme} />
-    <main className="content"><header className="topbar"><div className="mobile-brand"><span className="brand-mark">D</span><strong>dockdog</strong></div><div className="crumb"><span className="muted">本地 NAS</span><span>/</span><strong>{{overview:'运行概览',templates:'应用模板',agent:'Agent 部署',compose:'Compose 项目',images:'镜像',volumes:'数据卷',networks:'网络',ports:'端口管理',registries:'仓库凭据',updates:'自动化任务',settings:'设置',deploy:'部署应用'}[view]}</strong></div><div className="top-actions"><span className={`connection ${engineError ? 'offline' : ''}`}><i />{engineError ? 'Docker 未连接' : `Docker ${dockerVersion || '已连接'}`}</span><ThemeToggle theme={theme} setTheme={setTheme}/><select className="mobile-view-select" aria-label="选择页面" value={view === 'deploy' ? 'overview' : view} onChange={e => setView(e.target.value)}><option value="launcher">应用导航</option><option value="overview">概览</option><option value="templates">应用模板</option><option value="agent">Agent 部署</option><option value="compose">Compose 项目</option><option value="images">镜像</option><option value="volumes">数据卷</option><option value="networks">网络</option><option value="ports">端口管理</option><option value="registries">仓库</option><option value="updates">自动化任务</option><option value="settings">设置</option></select><details className="profile-menu"><summary aria-label="账户菜单"><UserRound size={19}/></summary><div className="profile-dropdown"><button onClick={() => setView('settings')}><Settings2 size={16}/>设置</button><button><CircleHelp size={16}/>帮助文档</button></div></details></div></header>
+    <main className="content"><header className="topbar"><div className="mobile-brand"><span className="brand-mark">D</span><strong>dockdog</strong></div><div className="crumb"><span className="muted">本地 NAS</span><span>/</span><strong>{{overview:'运行概览',templates:'应用模板',agent:'Agent 工作台',compose:'Compose 项目',images:'镜像',volumes:'数据卷',networks:'网络',ports:'端口管理',registries:'仓库凭据',updates:'自动化任务',settings:'设置',deploy:'部署应用'}[view]}</strong></div><div className="top-actions"><span className={`connection ${engineError ? 'offline' : ''}`}><i />{engineError ? 'Docker 未连接' : `Docker ${dockerVersion || '已连接'}`}</span><ThemeToggle theme={theme} setTheme={setTheme}/><select className="mobile-view-select" aria-label="选择页面" value={view === 'deploy' ? 'overview' : view} onChange={e => setView(e.target.value)}><option value="launcher">应用导航</option><option value="agent">Agent 工作台</option><option value="overview">概览</option><option value="templates">应用模板</option><option value="compose">Compose 项目</option><option value="images">镜像</option><option value="volumes">数据卷</option><option value="networks">网络</option><option value="ports">端口管理</option><option value="registries">仓库</option><option value="updates">自动化任务</option><option value="settings">设置</option></select><details className="profile-menu"><summary aria-label="账户菜单"><UserRound size={19}/></summary><div className="profile-dropdown"><button onClick={() => setView('settings')}><Settings2 size={16}/>设置</button><button><CircleHelp size={16}/>帮助文档</button></div></details></div></header>
       {view === 'overview' && <Overview containers={filtered} all={containers} running={running} filter={containerFilter} setFilter={setContainerFilter} stats={resourceStats} storage={storage} engineError={engineError} loading={loading} query={query} setQuery={setQuery} reload={load} act={act} remove={remove} showLogs={showLogs} openTerminal={item => setTerminal(item)} showDetails={showContainerDetails} openCompose={openDeploy} />}
       {view === 'templates' && <Templates onSelect={template => openDeploy({ name: template.name.toLowerCase(), yaml: template.compose })} />}
       {view === 'compose' && <ComposeInfo open={initial => openDeploy(initial)} openAgent={() => setView('agent')} containers={containers} />}
-      <AgentPage key={agentKey} api={api} onDraft={openDeploy} hidden={view !== 'agent'} />
+      <AgentPage key={agentKey} api={api} hidden={view !== 'agent'} onOpenSettings={() => setView('settings')} />
       {['images', 'volumes', 'networks'].includes(view) && <ResourcePage kind={view} />}
       {view === 'ports' && <PortsPage />}
       {view === 'registries' && <RegistryPage />}
@@ -215,10 +216,10 @@ function Sidebar({ view, setView, storage, logout, theme, setTheme }) {
     <div className="brand"><span className="brand-mark">D</span><div><strong>dockdog</strong><small>NAS Docker 控制台</small></div></div>
     <nav>
       <span className="nav-label">工作区</span>
-      <NavItem icon={<Box size={17}/>} label="应用导航" active={false} onClick={() => setView('launcher')} />
+      <NavItem icon={<WandSparkles size={17}/>} label="Agent 工作台" active={view === 'agent'} onClick={() => setView('agent')} />
       <NavItem icon={<LayoutDashboard size={17}/>} label="概览" active={view === 'overview'} onClick={() => setView('overview')} />
       <NavItem icon={<Box size={17}/>} label="应用模板" active={view === 'templates'} onClick={() => setView('templates')} />
-      <NavItem icon={<WandSparkles size={17}/>} label="Agent 部署" active={view === 'agent'} onClick={() => setView('agent')} />
+      <NavItem icon={<Box size={17}/>} label="应用导航" active={false} onClick={() => setView('launcher')} />
       <span className="nav-label nav-label-spaced">资源</span>
       <NavItem icon={<FileCode2 size={17}/>} label="Compose 项目" active={view === 'compose'} onClick={() => setView('compose')} />
       <NavItem icon={<Image size={17}/>} label="镜像" active={view === 'images'} onClick={() => setView('images')} />

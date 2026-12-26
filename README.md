@@ -1,6 +1,6 @@
 # Dockdog
 
-一个面向 NAS 的 Docker 管理控制台。Dockdog 将容器、Compose 项目、镜像、数据卷、网络、端口和自动化任务集中到一个轻量 Web 界面中，并支持用 Agent 生成可审阅的 Compose 草稿。
+一个面向 NAS 的 Docker 管理控制台。Dockdog 将容器、Compose 项目、镜像、数据卷、网络、端口和自动化任务集中到一个轻量 Web 界面中，并内置 Agent Native 控制面：把 NAS 运维能力工具化，由 OpenAI 兼容模型编排，高风险写操作必须经过人工审批，全程可审计，也可被外部 Agent 通过 Bearer Token 调用。
 
 [English](README.en.md)
 
@@ -26,7 +26,10 @@
 - 管理端口占用与预约，辅助发现 Compose 部署冲突
 - 异步镜像拉取、容器日志和容器内终端
 - 定时镜像更新、容器重启、Docker 数据卷备份和目录备份
-- 可选的 OpenAI 兼容 Agent，用对话生成 Compose 草稿
+- Agent Native 控制面：14 个受控工具覆盖状态查询、容器与项目操作、Compose 预检和部署
+- 模型通过 OpenAI 兼容 function calling 编排工具，高风险写操作必须经人工审批，参数自动脱敏并记录运行审计
+- 开放 `/api/agent/*` 接口，支持浏览器会话或 `DOCKDOG_AGENT_TOKEN` Bearer Token，供外部 Agent 直接发现和调用能力
+- 默认首页为 Agent 工作台，同时保留应用导航与全部传统管理页面
 - 应用导航页，可集中保存 NAS 服务入口
 
 ## 快速开始
@@ -45,6 +48,7 @@ services:
       DOCKDOG_AI_MODEL: ${DOCKDOG_AI_MODEL:-}
       DOCKDOG_AI_BASE_URL: ${DOCKDOG_AI_BASE_URL:-}
       DOCKDOG_AI_API_KEY: ${DOCKDOG_AI_API_KEY:-}
+      DOCKDOG_AGENT_TOKEN: ${DOCKDOG_AGENT_TOKEN:-}
       DOCKDOG_DATA_DIR: /data
       DOCKDOG_STORAGE_PATH: /data
     ports:
@@ -110,6 +114,7 @@ GHCR 发布使用仓库自带的 `GITHUB_TOKEN`，无需配置额外 Secret。�
 | `DOCKDOG_AI_MODEL` | 首次启动时使用的 Agent 模型名称 |
 | `DOCKDOG_AI_BASE_URL` | OpenAI 兼容 API 地址 |
 | `DOCKDOG_AI_API_KEY` | Agent 服务端 API Key，不会显示在页面中 |
+| `DOCKDOG_AGENT_TOKEN` | 外部 Agent 调用 `/api/agent/*` 的 Bearer Token；留空时只有已登录的浏览器会话可以访问 |
 
 Agent 示例：
 
@@ -118,6 +123,7 @@ DOCKDOG_PASSWORD='change-this-password' \
 DOCKDOG_AI_MODEL=gpt-4o-mini \
 DOCKDOG_AI_BASE_URL=https://api.openai.com/v1 \
 DOCKDOG_AI_API_KEY='your-api-key' \
+DOCKDOG_AGENT_TOKEN='another-long-random-token' \
 docker compose up --build
 ```
 
@@ -125,7 +131,7 @@ docker compose up --build
 
 Dockdog 使用 `DOCKDOG_DATA_DIR/dockdog.db` 保存 Compose 配置、任务状态、更新器设置、自动化计划和备份记录。Docker 容器、镜像、数据卷、网络及资源统计从 Docker 实时读取，不保存为数据库快照。
 
-数据目录还包含 Compose 项目的工作目录、Agent session 和备份归档。完整迁移或灾难恢复时，请在停服务后归档整个 `/data`：
+数据目录还包含 Compose 项目的工作目录、旧版 Agent 的 pigo session 和备份归档。Agent Native 的运行记录保存在 `dockdog.db` 的 `agent_runs` 表（只有脱敏后的参数和消息）；等待审批的原始参数仅存在于进程内存中，不会写入磁盘。完整迁移或灾难恢复时，请在停服务后归档整个 `/data`：
 
 ```bash
 docker compose stop dockdog
@@ -146,11 +152,186 @@ docker compose start dockdog
 
 卷备份首次执行需要拉取 `busybox:1.36`。目录备份不会跟随符号链接，宿主机目录必须先以只读 bind mount 暴露给 Dockdog 容器。删除数据卷会永久删除卷内数据。
 
-## Agent 部署
+## Agent Native 架构
 
-在“设置 → Agent 模型”中填写模型名称和 OpenAI 兼容 API 地址，或使用上面的环境变量提供默认值。Agent 会根据对话收集必要信息，生成 Compose、`.env` 和 `compose.override.yml` 草稿；草稿必须经过编辑器审阅和 Compose 预检后才能部署。
+Dockdog 现在首先是一个可被模型和外部 Agent 驱动的 NAS Docker 控制面，Web 界面只是它的一种客户端。原“对话生成 Compose 草稿”的能力保留在兼容接口中，新的工作台与运行时不再依赖 pigo。
 
-密码字段只保留在当前浏览器页面，进入编辑器时才写入 `.env`，不要在普通对话中输入密码。Agent 使用 pigo session，session 文件保存在 `DOCKDOG_DATA_DIR/agent-runtime`；Docker 镜像已内置 pigo v0.5.6。
+### 分层
+
+| 层 | 代码位置 | 职责 |
+| --- | --- | --- |
+| 能力层（工具） | `agent_tools.go`、`internal/agent/registry.go` | 把容器、项目、资源、端口、自动化任务和部署能力注册为带 JSON Schema 的工具，每个工具声明 `risk` 与 `scope` |
+| 编排层 | `internal/agent/runtime.go`、`internal/agent/model.go` | 调用 OpenAI 兼容的 `/chat/completions` function calling，循环执行“模型决策 → 工具调用 → 结果回填”，单次运行最多 8 个模型轮次 |
+| 治理层 | `internal/agent/runtime.go`、`internal/agent/types.go` | 会话互斥、高风险工具审批暂停、参数脱敏、运行/步骤状态机、审计事件 |
+| 持久化 | `internal/agent/store.go`、`store.go` | `agent_runs` 表保存运行、步骤、脱敏后的消息与待审批摘要；待审批原始参数只保存在进程内存中 |
+| 接口层 | `agent_api.go` | `/api/agent/*` HTTP API 与 Agent 工作台前端 |
+| 共享业务入口 | `compose_deploy.go` | HTTP `/api/compose` 与 `deploy_project` 工具共用 `beginComposeDeployment`，预检、端口冲突和回滚逻辑不会分叉 |
+
+### 一次运行的流程
+
+1. 客户端（Agent 工作台或外部 Agent）调用 `POST /api/agent/runs`，立即返回 `202` 和 `queued` 状态的运行记录，实际执行在后台进行。
+2. 运行时把会话历史、系统提示以及调用方 `scope` 范围内的工具定义发给模型。
+3. 模型返回 `tool_calls` 时，运行时逐个校验参数与权限：
+   - 低风险工具（只读）直接执行，结果作为 `tool` 消息回填给模型。
+   - 高风险工具先执行 `Inspect` 生成影响预览，不执行真实操作；整次运行进入 `awaiting_approval`，会话保持占用。
+   - 工具不存在、参数非法、缺少权限或预览失败都会记为错误步骤并回填给模型，不会中断运行。
+4. 等待审批时，客户端通过 `POST /api/agent/runs/{id}/approve` 提交每个待审批调用的决定。批准的调用才真正执行，拒绝的调用记为 `rejected` 并把拒绝结果告诉模型，然后继续模型循环。
+5. 模型不再调用工具时，运行以 `completed` 结束并给出最终回复；模型调用失败、超过轮次上限或持久化失败则以 `failed` 结束。
+
+运行状态：`queued`、`running`、`awaiting_approval`、`completed`、`failed`。步骤状态：`pending`、`completed`、`rejected`、`error`。
+
+### 审批与安全语义
+
+- 高风险工具（`risk=high`）不能由模型直接执行；HTTP 直接调用时必须显式带上 `"approved": true`，或在运行中经过人工审批。
+- 工具参数在写入运行记录、步骤和消息前统一脱敏：`password`、`apiKey`、`token` 等键的值，以及 `.env` 和 Compose 中的密码类变量，都会替换为占位符。
+- 待审批调用的原始参数只存在于 `Runtime` 内存中；`agent_runs`、步骤和消息里只有脱敏后的参数。
+- 进程重启后旧的待审批请求失效（`Approve` 返回 `409` 且带 `"expired": true`）；启动时 `FailInterrupted` 会把未结束的运行标记为 `failed`，不会留下永远“执行中”的记录。
+- 模型只能使用调用方 `scope` 内的工具：`read`（查询与预检）、`operate`（容器与项目操作）、`deploy`（部署项目）。浏览器登录会话拥有全部 scope，发给模型的工具列表同样按 scope 过滤。
+- 每次工具调用通过 `OnInvoke` 钩子写入现有审计日志（`agent.tool.completed` / `agent.tool.error`）。
+- Agent 不会读取或回显 `DOCKDOG_AI_API_KEY`、`DOCKDOG_PASSWORD`、`DOCKDOG_AGENT_TOKEN`；部署类工具要求模型用占位符代替真实密码，并提示用户到编辑器填写。
+
+### 工具清单
+
+| 工具 | 说明 | 风险 | scope |
+| --- | --- | --- | --- |
+| `system_status` | Docker 与主机状态概览 | 低 | read |
+| `list_containers` | 列出容器及状态、镜像、端口 | 低 | read |
+| `get_container_details` | 查看单个容器详情 | 低 | read |
+| `get_container_logs` | 读取容器日志（截断） | 低 | read |
+| `list_projects` | 列出已管理的 Compose 项目 | 低 | read |
+| `get_project` | 查看项目配置与状态 | 低 | read |
+| `list_resources` | 列出镜像、数据卷、网络 | 低 | read |
+| `list_ports` | 查看端口占用与预约 | 低 | read |
+| `list_automation` | 列出自动化任务与备份计划 | 低 | read |
+| `get_job` | 查询后台任务进度 | 低 | read |
+| `preflight_compose` | 校验 Compose、`.env`、override、端口与挂载，不修改系统 | 低 | read |
+| `deploy_project` | 启动 Compose 部署任务（可替换已有项目） | 高（需审批） | deploy |
+| `manage_project` | 启动、停止、重启、更新、回滚项目 | 高（需审批） | operate |
+| `manage_container` | 启动、停止、重启、暂停、继续、强制终止、删除容器 | 高（需审批） | operate |
+
+完整的参数 JSON Schema 以运行中实例为准：`GET /api/agent/manifest` 或 `GET /api/agent/tools`。
+
+### Agent 工作台
+
+首页默认打开 Agent 工作台：左侧是与 Agent 的对话（工具步骤时间线、可展开的脱敏参数、影响预览与结果、审批卡片），右侧是能力目录、外部 Agent 接入说明和历史会话。模型未配置时会显示引导，可直接跳到“设置 → Agent 模型”。
+
+模型名称和地址来自设置页或环境变量 `DOCKDOG_AI_MODEL`、`DOCKDOG_AI_BASE_URL`，API Key 只通过服务端环境变量 `DOCKDOG_AI_API_KEY` 提供。旧的“Agent 部署”表单对话已不再是默认入口。
+
+### 兼容说明
+
+- 旧的 `/api/ai/chat`、`/api/ai/sessions` 等 pigo 对话接口和 `DOCKDOG_DATA_DIR/agent-runtime` 下的 pigo session 仍然可用，供旧客户端使用；镜像继续内置 pigo v0.5.6，但新的运行时、工作台和外部 Agent 接口不依赖 pigo。
+- 原有的 `/api/compose`、容器与项目操作接口保持不变；新增的 Agent API 全部位于 `/api/agent/` 前缀下。
+
+## Agent API
+
+所有 `/api/agent/*` 接口返回 JSON 并带 `Cache-Control: no-store`。鉴权方式二选一：
+
+- 浏览器登录后的会话 Cookie（拥有全部 scope）。
+- `Authorization: Bearer <DOCKDOG_AGENT_TOKEN>`：仅对 `/api/agent/*` 生效，scope 为 read / operate / deploy，不能访问其他管理接口。
+
+未提供或凭据错误返回 `401`，并附带 `WWW-Authenticate: Bearer realm="dockdog-agent"`。`DOCKDOG_AGENT_TOKEN` 为空时只能通过浏览器会话访问。请使用足够长的随机值并妥善保管。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/agent/manifest` | 协议版本、鉴权状态、模型配置状态、端点说明和工具 JSON Schema |
+| GET | `/api/agent/tools` | 工具列表（当前凭据 scope 内） |
+| POST | `/api/agent/tools/{name}/invoke` | 直接调用一个工具，不经过模型 |
+| POST | `/api/agent/runs` | 发起一次 Agent 运行，立即返回 `202` |
+| GET | `/api/agent/runs?sessionId=&limit=` | 列出最近的运行；带 `sessionId` 时按时间升序返回该会话 |
+| GET | `/api/agent/runs/{id}` | 查询单次运行的状态、步骤、待审批调用与最终回复 |
+| POST | `/api/agent/runs/{id}/approve` | 提交待审批调用的决定并继续运行 |
+
+### 1. 查看 manifest
+
+```bash
+curl -s http://localhost:8080/api/agent/manifest \
+  -H "Authorization: Bearer $DOCKDOG_AGENT_TOKEN" \
+  | jq '{agentProtocol, auth, runtime, tools: [.tools[].name]}'
+```
+
+### 2. 直接调用低风险工具
+
+```bash
+curl -s http://localhost:8080/api/agent/tools/system_status/invoke \
+  -H "Authorization: Bearer $DOCKDOG_AGENT_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"arguments":{}}'
+# {"ok":true,"tool":"system_status","result":{...}}
+```
+
+### 3. 高风险工具：先看预览，再批准执行
+
+不带 `approved` 调用高风险工具不会执行任何操作，而是返回 `409` 和影响预览：
+
+```bash
+curl -s -i http://localhost:8080/api/agent/tools/manage_project/invoke \
+  -H "Authorization: Bearer $DOCKDOG_AGENT_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"arguments":{"name":"jellyfin","action":"restart"}}'
+# HTTP/1.1 409 Conflict
+# {"requiresApproval":true,"tool":{...},"preview":{"name":"jellyfin","action":"restart","impact":"..."}}
+```
+
+确认预览无误后显式批准：
+
+```bash
+curl -s http://localhost:8080/api/agent/tools/manage_project/invoke \
+  -H "Authorization: Bearer $DOCKDOG_AGENT_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"arguments":{"name":"jellyfin","action":"restart"},"approved":true}'
+# {"ok":true,"tool":"manage_project","result":{"ok":true,"name":"jellyfin","action":"restart"}}
+```
+
+错误状态：参数不合法 `400`；工具不存在 `404`；预览失败（例如端口冲突、项目不存在）`422`，此时 `requiresApproval` 为 `false`；执行失败 `502`。
+
+### 4. 发起一次对话式运行
+
+```bash
+curl -s http://localhost:8080/api/agent/runs \
+  -H "Authorization: Bearer $DOCKDOG_AGENT_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"message":"检查哪些容器没有在运行，并告诉我原因"}'
+# HTTP/1.1 202 Accepted
+# {"run":{"id":"...","sessionId":"...","status":"queued","prompt":"...","steps":[]}}
+```
+
+`message` 最长 8000 个字符。同一个 `sessionId` 同时只能有一次运行，再次提交返回 `409`；把返回的 `sessionId` 带到下一次提交即可延续上下文。模型未配置时返回 `503`。
+
+### 5. 轮询运行状态
+
+```bash
+curl -s http://localhost:8080/api/agent/runs/<runId> \
+  -H "Authorization: Bearer $DOCKDOG_AGENT_TOKEN" \
+  | jq '.run | {status, steps: [.steps[] | {name, status}], pending, reply, error}'
+```
+
+- `queued` / `running`：继续轮询。
+- `completed`：查看 `reply` 与各步骤结果。
+- `failed`：查看 `error`。
+- `awaiting_approval`：`pending` 中每个调用都有 `id`、`name`、`title`、`risk`、脱敏后的 `arguments` 和 `preview`，需要逐项决定。
+
+### 6. 审批并继续
+
+```bash
+curl -s http://localhost:8080/api/agent/runs/<runId>/approve \
+  -H "Authorization: Bearer $DOCKDOG_AGENT_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"decisions":{"<callId>":true}}'
+# HTTP/1.1 202 Accepted
+# {"run":{"id":"...","status":"queued",...}}
+```
+
+`decisions` 必须覆盖本次所有待审批调用（`true` 批准，`false` 拒绝），否则返回 `400`。批准后运行重新进入 `queued`，继续轮询 `GET /api/agent/runs/<runId>` 获取执行结果。运行不在等待审批时返回 `409`；进程重启导致审批失效时返回 `409` 且带 `"expired": true`，需要重新发起任务。
+
+### 7. 查看会话历史
+
+```bash
+curl -s "http://localhost:8080/api/agent/runs?sessionId=<sessionId>&limit=20" \
+  -H "Authorization: Bearer $DOCKDOG_AGENT_TOKEN" \
+  | jq '.runs[] | {id, status, prompt, reply, updatedAt}'
+```
+
+列表接口只返回运行摘要（不含内部模型消息）；`limit` 默认 30，最大 100。
 
 ## 本地开发
 
