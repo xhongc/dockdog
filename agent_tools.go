@@ -61,6 +61,14 @@ func argBool(args map[string]any, key string) bool {
 	return value
 }
 
+func agentScheduledTask(raw json.RawMessage) (scheduledTask, error) {
+	var task scheduledTask
+	if err := json.Unmarshal(raw, &task); err != nil || !validScheduledTask(task) {
+		return task, fmt.Errorf("任务设置无效：请检查名称、间隔和目标")
+	}
+	return task, nil
+}
+
 func resolveContainerRef(reference string) (string, error) {
 	reference = strings.TrimSpace(reference)
 	if !containerRefPattern.MatchString(reference) {
@@ -428,6 +436,145 @@ func agentTools() []agentlib.Tool {
 					items = items[:200]
 				}
 				return map[string]any{"start": state.Start, "end": state.End, "total": total, "ports": items}, nil
+			},
+		},
+		{
+			Name: "list_launcher_apps", Title: "查询已发布应用",
+			Description: "列出服务端已发布的导航应用及其 ID。",
+			Risk:        agentlib.RiskLow, Scope: agentlib.ScopeRead,
+			Parameters: agentlib.Object(map[string]any{}),
+			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				apps, err := publishedApps()
+				return map[string]any{"apps": apps}, err
+			},
+		},
+		{
+			Name: "update_launcher_app", Title: "修改已发布应用",
+			Description: "按 ID 修改名称、地址或分组，只填写需要修改的字段。",
+			Risk:        agentlib.RiskHigh, Scope: agentlib.ScopeOperate,
+			Parameters: agentlib.Object(map[string]any{
+				"id":    agentlib.BoundedStringProp("发布记录 ID", 1, 128),
+				"name":  agentlib.BoundedStringProp("名称", 1, 60),
+				"url":   agentlib.BoundedStringProp("HTTP(S) 地址", 1, 2048),
+				"group": agentlib.BoundedStringProp("分组", 1, 40),
+			}, "id"),
+			Inspect: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				return changeLauncherFromArgs(raw, true, false)
+			},
+			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				return changeLauncherFromArgs(raw, false, false)
+			},
+		},
+		{
+			Name: "delete_launcher_app", Title: "删除已发布应用",
+			Description: "按 ID 删除导航入口。",
+			Risk:        agentlib.RiskHigh, Scope: agentlib.ScopeOperate,
+			Parameters: agentlib.Object(map[string]any{"id": agentlib.BoundedStringProp("发布记录 ID", 1, 128)}, "id"),
+			Inspect: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				return changeLauncherFromArgs(raw, true, true)
+			},
+			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				return changeLauncherFromArgs(raw, false, true)
+			},
+		},
+		{
+			Name: "publish_launcher_app", Title: "发布到应用导航",
+			Description: "将可访问的 Web 应用地址发布到应用导航。部署后可使用部署结果的 accessUrls。发布需用户审批。",
+			Risk:        agentlib.RiskHigh, Scope: agentlib.ScopeOperate,
+			Parameters: agentlib.Object(map[string]any{
+				"name":  agentlib.BoundedStringProp("应用显示名称", 1, 60),
+				"url":   agentlib.BoundedStringProp("应用的 HTTP(S) 地址", 1, 2048),
+				"group": agentlib.BoundedStringProp("应用分组，默认常用应用", 1, 40),
+			}, "name", "url"),
+			Inspect: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				args, _ := argMap(raw)
+				return launcherAppFromArgs(args)
+			},
+			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				args, _ := argMap(raw)
+				app, err := launcherAppFromArgs(args)
+				if err != nil {
+					return nil, err
+				}
+				return publishLauncherApp(app)
+			},
+		},
+		{
+			Name: "create_automation_task", Title: "创建自动化任务",
+			Description: "创建定时镜像更新、容器重启、卷备份或目录备份任务。启用后由调度器执行，首次可能在下一次调度时运行。需要审批。",
+			Risk:        agentlib.RiskHigh, Scope: agentlib.ScopeOperate,
+			Parameters: agentlib.Object(map[string]any{
+				"name":            agentlib.BoundedStringProp("任务名称", 1, 80),
+				"type":            agentlib.StringProp("任务类型", "image-update", "container-restart", "volume-backup", "directory-backup"),
+				"targets":         map[string]any{"type": "array", "minItems": 1, "maxItems": 25, "items": agentlib.BoundedStringProp("项目名、容器名或 ID、卷名或绝对目录", 1, 4096)},
+				"enabled":         agentlib.BoolProp("是否立即启用调度"),
+				"intervalMinutes": agentlib.IntProp("执行间隔（分钟）", 15, 10080),
+				"delayMinutes":    agentlib.IntProp("镜像更新延迟（分钟）", 0, 10080),
+				"retentionCount":  agentlib.IntProp("备份保留份数，超出将清理旧备份", 1, 100),
+			}, "name", "type", "targets", "enabled", "intervalMinutes"),
+			Inspect: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				task, err := agentScheduledTask(raw)
+				if err != nil {
+					return nil, err
+				}
+				return task, validateScheduledTargets(task)
+			},
+			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				task, err := agentScheduledTask(raw)
+				if err != nil {
+					return nil, err
+				}
+				return saveScheduledTask(task)
+			},
+		},
+		{
+			Name: "update_automation_task", Title: "修改自动化任务",
+			Description: "按 ID 修改现有计划任务，只填写需要变更的字段。设置 enabled=false 可暂停任务。",
+			Risk:        agentlib.RiskHigh, Scope: agentlib.ScopeOperate,
+			Parameters: agentlib.Object(map[string]any{
+				"id":              agentlib.BoundedStringProp("任务 ID", 1, 128),
+				"name":            agentlib.BoundedStringProp("任务名称", 1, 80),
+				"targets":         map[string]any{"type": "array", "minItems": 1, "maxItems": 25, "items": agentlib.BoundedStringProp("任务目标", 1, 4096)},
+				"enabled":         agentlib.BoolProp("是否启用"),
+				"intervalMinutes": agentlib.IntProp("执行间隔（分钟）", 15, 10080),
+				"delayMinutes":    agentlib.IntProp("更新延迟（分钟）", 0, 10080),
+				"retentionCount":  agentlib.IntProp("保留份数，0 表示不自动清理", 0, 100),
+			}, "id"),
+			Inspect: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				return changeAutomationFromArgs(raw, true, false)
+			},
+			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				return changeAutomationFromArgs(raw, false, false)
+			},
+		},
+		{
+			Name: "delete_automation_task", Title: "删除自动化任务",
+			Description: "按 ID 删除计划任务，保留已创建的备份。",
+			Risk:        agentlib.RiskHigh, Scope: agentlib.ScopeOperate,
+			Parameters: agentlib.Object(map[string]any{"id": agentlib.BoundedStringProp("任务 ID", 1, 128)}, "id"),
+			Inspect: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				return changeAutomationFromArgs(raw, true, true)
+			},
+			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				return changeAutomationFromArgs(raw, false, true)
+			},
+		},
+		{
+			Name: "set_project_auto_update", Title: "设置项目自动更新",
+			Description: "设置项目是否参与全局自动更新。若用户需要独立执行间隔，可创建镜像更新自动化任务。需要审批。",
+			Risk:        agentlib.RiskHigh, Scope: agentlib.ScopeOperate,
+			Parameters: agentlib.Object(map[string]any{
+				"name":    agentlib.BoundedStringProp("Compose 项目名称", 1, 63),
+				"enabled": agentlib.BoolProp("是否参与全局自动更新"),
+			}, "name", "enabled"),
+			Inspect: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				args, _ := argMap(raw)
+				_, err := projectYAML(argString(args, "name"))
+				return args, err
+			},
+			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				args, _ := argMap(raw)
+				return args, setProjectAutoUpdate(argString(args, "name"), argBool(args, "enabled"))
 			},
 		},
 		{

@@ -277,9 +277,9 @@ curl -s http://localhost:8080/api/agent/tools/system_status/invoke \
 curl -s -i http://localhost:8080/api/agent/tools/manage_project/invoke \
   -H "Authorization: Bearer $DOCKDOG_AGENT_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"arguments":{"name":"jellyfin","action":"restart"}}'
+  -d '{"arguments":{"name":"music_tag_web","action":"restart"}}'
 # HTTP/1.1 409 Conflict
-# {"requiresApproval":true,"tool":{...},"preview":{"name":"jellyfin","action":"restart","impact":"..."}}
+# {"requiresApproval":true,"tool":{...},"preview":{"name":"music_tag_web","action":"restart","impact":"..."}}
 ```
 
 确认预览无误后显式批准：
@@ -288,8 +288,8 @@ curl -s -i http://localhost:8080/api/agent/tools/manage_project/invoke \
 curl -s http://localhost:8080/api/agent/tools/manage_project/invoke \
   -H "Authorization: Bearer $DOCKDOG_AGENT_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"arguments":{"name":"jellyfin","action":"restart"},"approved":true}'
-# {"ok":true,"tool":"manage_project","result":{"ok":true,"name":"jellyfin","action":"restart"}}
+  -d '{"arguments":{"name":"music_tag_web","action":"restart"},"approved":true}'
+# {"ok":true,"tool":"manage_project","result":{"ok":true,"name":"music_tag_web","action":"restart"}}
 ```
 
 错误状态：参数不合法 `400`；工具不存在 `404`；预览失败（例如端口冲突、项目不存在）`422`，此时 `requiresApproval` 为 `false`；执行失败 `502`。

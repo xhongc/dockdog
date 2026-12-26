@@ -11,6 +11,105 @@ import (
 	agentlib "dockdog/internal/agent"
 )
 
+func TestAgentPublishesLauncherAppOnce(t *testing.T) {
+	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
+	registry := agentlib.NewRegistry()
+	registry.MustRegister(agentTools()...)
+	raw := json.RawMessage(`{"name":"Music","url":"http://nas.local:8002","group":"媒体"}`)
+	for range 2 {
+		if _, err := registry.Execute(context.Background(), "publish_launcher_app", raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apps, err := publishedApps()
+	if err != nil || len(apps) != 1 || apps[0].URL != "http://nas.local:8002/" || apps[0].Group != "媒体" {
+		t.Fatalf("published apps = %+v, %v", apps, err)
+	}
+}
+
+func TestAgentScheduledTaskArguments(t *testing.T) {
+	task, err := agentScheduledTask(json.RawMessage(`{"name":"Update app","type":"image-update","targets":["app"],"enabled":true,"intervalMinutes":1440,"delayMinutes":60}`))
+	if err != nil || !task.Enabled || task.IntervalMinutes != 1440 || task.DelayMinutes != 60 || !slices.Equal(task.Targets, []string{"app"}) {
+		t.Fatalf("scheduled task = %+v, %v", task, err)
+	}
+}
+
+func TestAgentUpdatesAndDeletesPublishedApp(t *testing.T) {
+	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
+	app, err := publishLauncherApp(publishedApp{Name: "Music", URL: "http://nas.local:8002/", Group: "媒体"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := agentlib.NewRegistry()
+	registry.MustRegister(agentTools()...)
+	update, _ := json.Marshal(map[string]string{"id": app.ID, "group": "音乐"})
+	remove, _ := json.Marshal(map[string]string{"id": app.ID})
+	tool, _ := registry.Get("update_launcher_app")
+	if _, err := tool.Inspect(context.Background(), update); err != nil {
+		t.Fatal(err)
+	}
+	apps, err := publishedApps()
+	if err != nil || len(apps) != 1 || apps[0] != app {
+		t.Fatalf("preview changed publication: %+v, %v", apps, err)
+	}
+	if _, err := registry.Execute(context.Background(), "update_launcher_app", update); err != nil {
+		t.Fatal(err)
+	}
+	apps, err = publishedApps()
+	app.Group = "音乐"
+	if err != nil || len(apps) != 1 || apps[0] != app {
+		t.Fatalf("patched publication = %+v, %v", apps, err)
+	}
+	if _, err := registry.Execute(context.Background(), "delete_launcher_app", remove); err != nil {
+		t.Fatal(err)
+	}
+	apps, err = publishedApps()
+	if err != nil || len(apps) != 0 {
+		t.Fatalf("deleted publication = %+v, %v", apps, err)
+	}
+}
+
+func TestAgentUpdatesAndDeletesAutomationTask(t *testing.T) {
+	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
+	previous := automationSnapshot()
+	t.Cleanup(func() {
+		automationMu.Lock()
+		automation = previous
+		automationMu.Unlock()
+	})
+	target := t.TempDir()
+	attempt := time.Now().UTC().Truncate(time.Second)
+	state, err := json.Marshal(automationState{Tasks: []scheduledTask{{
+		ID: "task-test", Name: "Backup", Type: "directory-backup", Enabled: true,
+		IntervalMinutes: 60, Targets: []string{target}, LastAttempt: &attempt,
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := putAppState("automation", string(state)); err != nil {
+		t.Fatal(err)
+	}
+	if err := loadAutomation(); err != nil {
+		t.Fatal(err)
+	}
+	registry := agentlib.NewRegistry()
+	registry.MustRegister(agentTools()...)
+	if _, err := registry.Execute(context.Background(), "update_automation_task", json.RawMessage(`{"id":"task-test","enabled":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	tasks := automationSnapshot().Tasks
+	if len(tasks) != 1 || tasks[0].Enabled || tasks[0].IntervalMinutes != 60 || !slices.Equal(tasks[0].Targets, []string{target}) ||
+		tasks[0].LastAttempt == nil || !tasks[0].LastAttempt.Equal(attempt) {
+		t.Fatalf("unexpected updated tasks: %+v", tasks)
+	}
+	if _, err := registry.Execute(context.Background(), "delete_automation_task", json.RawMessage(`{"id":"task-test"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if len(automationSnapshot().Tasks) != 0 {
+		t.Fatal("task was not deleted")
+	}
+}
+
 func TestAgentListJobs(t *testing.T) {
 	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
 	db, err := database()

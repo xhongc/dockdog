@@ -9,8 +9,30 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 )
+
+func TestAppRoutesServePageOnRefresh(t *testing.T) {
+	handler := appRoutes(fstest.MapFS{
+		"index.html":    {Data: []byte("app entry")},
+		"assets/app.js": {Data: []byte("app script")},
+	})
+	for _, path := range []string{"/", "/overview", "/templates", "/compose", "/images", "/volumes", "/networks", "/ports", "/registries", "/updates", "/deploy", "/settings", "/launcher", "/compose/"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != "app entry" {
+			t.Errorf("%s returned %d %q", path, rec.Code, rec.Body.String())
+		}
+	}
+	for path, status := range map[string]int{"/assets/app.js": http.StatusOK, "/assets/missing.js": http.StatusNotFound, "/missing": http.StatusNotFound} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != status {
+			t.Errorf("%s returned %d, want %d", path, rec.Code, status)
+		}
+	}
+}
 
 func TestPortBindingOverlaps(t *testing.T) {
 	for _, binding := range []string{"0.0.0.0:8080->80/tcp", "[::]:8081->80/tcp"} {

@@ -1,12 +1,12 @@
 import { StrictMode, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, ArrowDownToLine, ArrowUpRight, Box, Check, CircleHelp, Clock3, Container, Copy, FileCode2, GripVertical, HardDrive, Image, Info, KeyRound, LayoutDashboard, Lightbulb, LockKeyhole, LogOut, Moon, Network, Pencil, Play, Plus, RefreshCw, Search, Server, Settings2, Square, Terminal, TerminalSquare, Trash2, UserRound, X, WandSparkles } from 'lucide-react'
+import { Activity, ArrowDownToLine, ArrowUpRight, Box, Check, CircleHelp, Clock3, Container, Copy, FileCode2, GripVertical, HardDrive, Image, Info, KeyRound, LayoutDashboard, Lightbulb, LockKeyhole, LogOut, Menu, Moon, Network, Pencil, Play, Plus, RefreshCw, Search, Server, Settings2, Square, Terminal, TerminalSquare, Trash2, UserRound, X, WandSparkles } from 'lucide-react'
 import AgentPage from './AgentPage.jsx'
 import './styles.css'
 
 const templates = [
   { name: 'Nginx', image: 'nginx:alpine', description: '轻量 Web 服务', compose: 'services:\n  nginx:\n    image: nginx:alpine\n    ports:\n      - "8080:80"\n    volumes:\n      - /volume1/docker/nginx:/usr/share/nginx/html:ro' },
-  { name: 'Jellyfin', image: 'jellyfin/jellyfin:latest', description: '家庭影音中心', compose: 'services:\n  jellyfin:\n    image: jellyfin/jellyfin:latest\n    ports:\n      - "8096:8096"\n    volumes:\n      - /volume1/docker/jellyfin/config:/config\n      - /volume1/docker/jellyfin/cache:/cache' },
+  { name: 'music_tag_web', image: 'xhongc/music_tag_web:latest', description: '音乐标签编辑与曲库管理', compose: 'services:\n  music_tag_web:\n    image: xhongc/music_tag_web:latest\n    ports:\n      - "8002:8002"\n    environment:\n      DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY:?请在 .env 中设置唯一密钥}"\n    volumes:\n      - /volume1/music:/app/media\n      - /volume1/docker/music_tag_web:/app/data\n    restart: unless-stopped' },
   { name: 'MariaDB', image: 'mariadb:11', description: '关系型数据库', compose: 'services:\n  mariadb:\n    image: mariadb:11\n    environment:\n      MARIADB_ROOT_PASSWORD: change-me\n    volumes:\n      - /volume1/docker/mariadb:/var/lib/mysql' },
 ]
 
@@ -21,16 +21,21 @@ function ThemeToggle({ theme, setTheme }) {
   </button>
 }
 
+const pageViews = new Set(['launcher', 'settings', 'overview', 'templates', 'compose', 'images', 'volumes', 'networks', 'ports', 'registries', 'updates', 'deploy'])
+const viewFromPath = () => {
+  const view = location.pathname.replace(/^\//, '').replace(/\/$/, '')
+  return pageViews.has(view) ? view : 'agent'
+}
+
 function App() {
   const [containers, setContainers] = useState([]), [resourceStats, setResourceStats] = useState({}), [engineError, setEngineError] = useState(''), [loading, setLoading] = useState(true)
   const [theme, setTheme] = useState(savedTheme)
-  const viewFromPath = () => location.pathname === '/launcher' ? 'launcher' : location.pathname === '/settings' ? 'settings' : location.pathname === '/overview' ? 'overview' : 'agent'
   const [view, setCurrentView] = useState(viewFromPath), [query, setQuery] = useState(''), [containerFilter, setContainerFilter] = useState('running'), [compose, setCompose] = useState(null), [deployReturn, setDeployReturn] = useState('overview'), [agentKey, setAgentKey] = useState(0), [logs, setLogs] = useState(null), [terminal, setTerminal] = useState(null), [toast, setToast] = useState('')
   const [authRequired, setAuthRequired] = useState(true), [authenticated, setAuthenticated] = useState(false), [sessionReady, setSessionReady] = useState(false), [dockerVersion, setDockerVersion] = useState(''), [storage, setStorage] = useState(null), [containerDetails, setContainerDetails] = useState(null), [containerActionBusy, setContainerActionBusy] = useState(false)
   const load = async () => { try { const [data, resources] = await Promise.all([api('/api/summary'), api('/api/stats')]); setContainers(data.containers || []); setResourceStats(resources.stats || {}); setEngineError(data.error || '') } catch (error) { setEngineError(error.message) } finally { setLoading(false) } }
   const boot = async () => { try { const session = await api('/api/session'); setAuthRequired(session.required); setAuthenticated(session.authenticated); setSessionReady(true); if (!session.authenticated) return; const [system, disk] = await Promise.all([api('/api/system'), api('/api/storage')]); setDockerVersion(system.version || ''); setStorage(disk); await load() } catch (error) { setEngineError(error.message); setLoading(false); setSessionReady(true) } }
   const setView = next => {
-    const path = next === 'agent' ? '/' : next === 'launcher' ? '/launcher' : next === 'settings' ? '/settings' : `/${next}`
+    const path = next === 'agent' ? '/' : `/${next}`
     if (location.pathname !== path) history.pushState({}, '', path)
     setCurrentView(next)
   }
@@ -91,12 +96,14 @@ const savedLauncherState = () => {
     const stored = JSON.parse(localStorage.getItem(launcherStorageKey) || '{}')
     const apps = (Array.isArray(stored) ? stored : stored.apps || []).filter(app => app && typeof app.id === 'string' && typeof app.name === 'string' && typeof app.group === 'string' && webUrl(app.url) && (!app.icon || /^data:image\/(png|jpeg|webp);base64,/.test(app.icon)))
     const groups = [...new Set([...(Array.isArray(stored.groups) ? stored.groups : []), ...apps.map(app => app.group)].filter(group => typeof group === 'string' && group.trim()))]
-    return { apps, groups: groups.length ? groups : [defaultLauncherGroup] }
+    const imported = Array.isArray(stored.imported) ? stored.imported : []
+    return { apps: apps.filter(app => !imported.includes(app.id) && !app.id.startsWith('published-')), groups: groups.length ? groups : [defaultLauncherGroup] }
   } catch { return { apps: [], groups: [defaultLauncherGroup] } }
 }
 
 function AppLauncher({ openConsole, theme, setTheme }) {
   const [saved, setSaved] = useState(savedLauncherState)
+  const [published, setPublished] = useState([])
   const [editing, setEditing] = useState(false)
   const [search, setSearch] = useState('')
   const [activeGroup, setActiveGroup] = useState('')
@@ -104,12 +111,22 @@ function AppLauncher({ openConsole, theme, setTheme }) {
   const [groupDraft, setGroupDraft] = useState(null)
   const [renamingGroup, setRenamingGroup] = useState(null)
   const [error, setError] = useState('')
-  const { apps, groups } = saved
+  useEffect(() => {
+    let cancelled = false
+    api('/api/launcher/publications').then(({ apps }) => {
+      if (!cancelled) setPublished(apps)
+    }).catch(error => { if (!cancelled) setError(error.message) })
+    return () => { cancelled = true }
+  }, [])
+  const sharedGroups = new Set(published.map(app => app.group))
+  const groups = [...new Set([...saved.groups, ...sharedGroups])]
+  const apps = [...saved.apps, ...published]
   const visibleApps = apps.filter(app => `${app.name} ${new URL(app.url).host}`.toLowerCase().includes(search.trim().toLowerCase()))
-  const saveState = (nextApps, nextGroups = groups) => {
+  const saveState = (nextApps, nextGroups = saved.groups) => {
     try {
-      localStorage.setItem(launcherStorageKey, JSON.stringify({ apps: nextApps, groups: nextGroups }))
-      setSaved({ apps: nextApps, groups: nextGroups })
+      const next = { ...saved, apps: nextApps, groups: nextGroups }
+      localStorage.setItem(launcherStorageKey, JSON.stringify(next))
+      setSaved(next)
       setError('')
       return true
     } catch {
@@ -117,31 +134,54 @@ function AppLauncher({ openConsole, theme, setTheme }) {
       return false
     }
   }
-  const saveDraft = event => {
+  const changePublication = async (id, changes) => {
+    try {
+      const result = await api(`/api/launcher/publications/${encodeURIComponent(id)}`, changes
+        ? { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes) }
+        : { method: 'DELETE' })
+      setPublished(current => changes ? current.map(app => app.id === id ? result.after : app) : current.filter(app => app.id !== id))
+      setError('')
+      return true
+    } catch (failure) {
+      setError(failure.message)
+      return false
+    }
+  }
+  const saveDraft = async event => {
     event.preventDefault()
     const url = webUrl(draft.url)
     if (!url) { setError('请输入以 http:// 或 https:// 开头的地址。'); return }
     const next = { id: draft.id || `${Date.now()}-${Math.random().toString(36).slice(2)}`, name: draft.name.trim(), group: draft.group, url, icon: draft.icon || '' }
     if (!next.name || !groups.includes(next.group)) { setError('请填写应用名称并选择分组。'); return }
-    if (saveState(draft.id ? apps.map(app => app.id === draft.id ? next : app) : [...apps, next])) setDraft(null)
+    if (draft.id?.startsWith('published-')) {
+      if (await changePublication(draft.id, { name: next.name, url: next.url, group: next.group })) setDraft(null)
+      return
+    }
+    if (saveState(draft.id ? saved.apps.map(app => app.id === draft.id ? next : app) : [...saved.apps, next], [...new Set([...saved.groups, next.group])])) setDraft(null)
   }
   const addGroup = event => {
     event.preventDefault()
     const name = groupDraft.trim()
     if (!name) { setError('请输入分组名称。'); return }
     if (groups.some(group => group !== renamingGroup && group.toLowerCase() === name.toLowerCase())) { setError('这个分组已经存在。'); return }
-    const nextGroups = renamingGroup ? groups.map(group => group === renamingGroup ? name : group) : [...groups, name]
-    const nextApps = renamingGroup ? apps.map(app => app.group === renamingGroup ? { ...app, group: name } : app) : apps
+    const nextGroups = renamingGroup ? saved.groups.map(group => group === renamingGroup ? name : group) : [...saved.groups, name]
+    const nextApps = renamingGroup ? saved.apps.map(app => app.group === renamingGroup ? { ...app, group: name } : app) : saved.apps
     if (saveState(nextApps, nextGroups)) { setGroupDraft(null); setRenamingGroup(null) }
   }
   const deleteGroup = group => {
-    const target = groups.find(item => item !== group && item === defaultLauncherGroup) || groups.find(item => item !== group) || (group === defaultLauncherGroup ? '其他应用' : defaultLauncherGroup)
-    const count = apps.filter(app => app.group === group).length
+    const target = saved.groups.find(item => item !== group && item === defaultLauncherGroup) || saved.groups.find(item => item !== group) || (group === defaultLauncherGroup ? '其他应用' : defaultLauncherGroup)
+    const count = saved.apps.filter(app => app.group === group).length
     if (!confirm(`删除“${group}”分组？${count ? `其中 ${count} 个应用将移至“${target}”。` : ''}`)) return
-    saveState(apps.map(app => app.group === group ? { ...app, group: target } : app), [...groups.filter(item => item !== group), ...(groups.length === 1 ? [target] : [])])
+    saveState(saved.apps.map(app => app.group === group ? { ...app, group: target } : app), [...saved.groups.filter(item => item !== group), ...(saved.groups.length === 1 ? [target] : [])])
   }
-  const moveToGroup = (id, group) => saveState(apps.map(app => app.id === id ? { ...app, group } : app))
-  const removeApp = id => { if (confirm('移除此应用入口？')) saveState(apps.filter(app => app.id !== id)) }
+  const moveToGroup = (id, group) => id.startsWith('published-')
+    ? changePublication(id, { group })
+    : saveState(saved.apps.map(app => app.id === id ? { ...app, group } : app), [...new Set([...saved.groups, group])])
+  const removeApp = id => {
+    if (!confirm('移除此应用入口？')) return
+    if (id.startsWith('published-')) changePublication(id)
+    else saveState(saved.apps.filter(app => app.id !== id))
+  }
   const uploadIcon = event => {
     const file = event.target.files?.[0]
     if (!file) return
@@ -162,11 +202,11 @@ function AppLauncher({ openConsole, theme, setTheme }) {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [draft])
   return <main className="launcher">
-    <header className="launcher-header">
+    <header className="launcher-header" id="launcher-header" popover="auto">
       <div className="launcher-brand"><span className="brand-mark">D</span><strong>dockdog</strong></div>
       <div className="launcher-actions">
         <ThemeToggle theme={theme} setTheme={setTheme}/>
-        {editing && <><button type="button" className="launcher-action" onClick={() => { setDraft({ name: '', url: '', group: groups[0], icon: '' }); setError('') }}><Plus size={16}/>添加应用</button><button type="button" className="launcher-action" onClick={() => { setGroupDraft(''); setError('') }}><Plus size={16}/>添加分组</button></>}
+        {editing && <><button type="button" className="launcher-action" popoverTarget="launcher-header" popoverTargetAction="hide" onClick={() => { setDraft({ name: '', url: '', group: groups[0], icon: '' }); setError('') }}><Plus size={16}/>添加应用</button><button type="button" className="launcher-action" popoverTarget="launcher-header" popoverTargetAction="hide" onClick={() => { setGroupDraft(''); setError('') }}><Plus size={16}/>添加分组</button></>}
         <button type="button" className={`launcher-action ${editing ? 'is-active' : ''}`} onClick={() => { setEditing(!editing); setDraft(null); setGroupDraft(null); setError('') }} aria-pressed={editing}><Pencil size={16}/>{editing ? '完成' : '编辑'}</button>
         <button type="button" className="launcher-action launcher-console" onClick={openConsole}><LayoutDashboard size={16}/>控制台 <ArrowUpRight size={15}/></button>
       </div>
@@ -174,7 +214,7 @@ function AppLauncher({ openConsole, theme, setTheme }) {
     <div className="launcher-body">
       <section className="launcher-intro">
         <div><p className="eyebrow">DOCKDOG / WORKSPACE</p><h1>应用导航</h1><p>常用服务，一处直达。</p></div>
-        <div className="launcher-count"><strong>{apps.length.toString().padStart(2, '0')}</strong><span>个应用</span></div>
+        <div className="launcher-count"><strong>{apps.length.toString().padStart(2, '0')}</strong><span>个应用</span><button type="button" className="icon-button" popoverTarget="launcher-header" aria-label="应用导航菜单" title="应用导航菜单"><Menu size={16}/></button></div>
       </section>
       <div className="launcher-tools">
         <label className="launcher-search"><Search size={17}/><input type="search" aria-label="搜索应用" placeholder="搜索应用或地址" value={search} onChange={event => setSearch(event.target.value)}/>{search && <button type="button" aria-label="清除搜索" onClick={() => setSearch('')}><X size={15}/></button>}</label>
@@ -186,7 +226,7 @@ function AppLauncher({ openConsole, theme, setTheme }) {
         const items = visibleApps.filter(app => app.group === group)
         if (!items.length && search) return null
         return <section id={`launcher-group-${groupIndex}`} className="launcher-group" aria-label={group} key={group} onDragOver={event => { if (editing) event.preventDefault() }} onDrop={event => { event.preventDefault(); if (editing) moveToGroup(event.dataTransfer.getData('text/plain'), group) }}>
-          <div className="launcher-group-head"><div><h2>{group}</h2></div><div className="launcher-group-meta"><span>{items.length} 个应用</span>{editing && <><button type="button" className="launcher-group-tool" aria-label={`重命名分组 ${group}`} title="重命名分组" onClick={() => { setGroupDraft(group); setRenamingGroup(group); setError('') }}><Pencil size={14}/></button><button type="button" className="launcher-group-tool" aria-label={`删除分组 ${group}`} title="删除分组" onClick={() => deleteGroup(group)}><Trash2 size={14}/></button></>}</div></div>
+          <div className="launcher-group-head"><div><h2>{group}</h2></div><div className="launcher-group-meta"><span>{items.length} 个应用</span>{editing && saved.groups.includes(group) && <><button type="button" className="launcher-group-tool" aria-label={`重命名分组 ${group}`} title="重命名分组" onClick={() => { setGroupDraft(group); setRenamingGroup(group); setError('') }}><Pencil size={14}/></button><button type="button" className="launcher-group-tool" aria-label={`删除分组 ${group}`} title="删除分组" onClick={() => deleteGroup(group)}><Trash2 size={14}/></button></>}</div></div>
           {items.length ? <div className="launcher-grid">{items.map(app => <article className={`launcher-card ${editing ? 'is-editing' : ''}`} key={app.id} draggable={editing} onDragStart={event => { event.dataTransfer.setData('text/plain', app.id); event.dataTransfer.effectAllowed = 'move' }}>
             <a href={app.url} target="_blank" rel="noopener noreferrer" aria-label={`打开 ${app.name}`} onClick={event => { if (editing) event.preventDefault() }}>
               <span className="launcher-card-icon">{app.icon ? <img src={app.icon} alt="" /> : <Box size={22}/>}</span><strong>{app.name}</strong><small>{new URL(app.url).host}</small><ArrowUpRight className="launcher-card-arrow" size={17}/>
@@ -199,11 +239,11 @@ function AppLauncher({ openConsole, theme, setTheme }) {
     </div>
     {draft && <div className="launcher-overlay" onMouseDown={event => { if (event.target === event.currentTarget) setDraft(null) }}><form className="launcher-dialog" onSubmit={saveDraft} role="dialog" aria-modal="true" aria-labelledby="launcher-dialog-title">
       <div className="launcher-dialog-head"><h2 id="launcher-dialog-title">{draft.id ? '编辑应用' : '添加应用'}</h2><button type="button" onClick={() => setDraft(null)} aria-label="关闭"><X size={18}/></button></div>
-      <label>应用名称<input autoFocus required maxLength="60" value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} placeholder="例如 Jellyfin"/></label>
+      <label>应用名称<input autoFocus required maxLength="60" value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} placeholder="例如 music_tag_web"/></label>
       <label>访问地址<input type="url" required value={draft.url} onChange={event => setDraft({ ...draft, url: event.target.value })} placeholder="http://nas.local:8096"/></label>
       <label>分组<select required value={draft.group} onChange={event => setDraft({ ...draft, group: event.target.value })}>{groups.map(group => <option key={group}>{group}</option>)}</select></label>
-      <div className="launcher-icon-field"><span>应用图标</span><div>{draft.icon ? <img src={draft.icon} alt="图标预览"/> : <span className="launcher-icon-preview"><Box size={20}/></span>}<label className="launcher-upload">上传图标<input type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadIcon}/></label>{draft.icon && <button type="button" className="launcher-action" onClick={() => setDraft({ ...draft, icon: '' })}>移除图标</button>}</div></div>
-      <p>支持 PNG、JPG、WebP，最大 256 KB。入口保存在当前浏览器。</p>
+      {!draft.id?.startsWith('published-') && <><div className="launcher-icon-field"><span>应用图标</span><div>{draft.icon ? <img src={draft.icon} alt="图标预览"/> : <span className="launcher-icon-preview"><Box size={20}/></span>}<label className="launcher-upload">上传图标<input type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadIcon}/></label>{draft.icon && <button type="button" className="launcher-action" onClick={() => setDraft({ ...draft, icon: '' })}>移除图标</button>}</div></div>
+      <p>支持 PNG、JPG、WebP，最大 256 KB。入口保存在当前浏览器。</p></>}
       {error && <div className="launcher-error" role="alert">{error}</div>}
       <div className="launcher-dialog-actions"><button type="button" className="launcher-action" onClick={() => setDraft(null)}>取消</button><button type="submit" className="launcher-action launcher-console">保存应用</button></div>
     </form></div>}
@@ -217,7 +257,7 @@ function Sidebar({ view, setView, storage, logout, theme, setTheme }) {
     <nav>
       <span className="nav-label">工作区</span>
       <NavItem icon={<WandSparkles size={17}/>} label="Agent 工作台" active={view === 'agent'} onClick={() => setView('agent')} />
-      <NavItem icon={<LayoutDashboard size={17}/>} label="概览" active={view === 'overview'} onClick={() => setView('overview')} />
+      <NavItem icon={<LayoutDashboard size={17}/>} label="容器" active={view === 'overview'} onClick={() => setView('overview')} />
       <NavItem icon={<Box size={17}/>} label="应用模板" active={view === 'templates'} onClick={() => setView('templates')} />
       <NavItem icon={<Box size={17}/>} label="应用导航" active={false} onClick={() => setView('launcher')} />
       <span className="nav-label nav-label-spaced">资源</span>
@@ -422,7 +462,7 @@ function PortsPage() {
     <p className="port-scope-note">优先扫描只读挂载的宿主机监听端口，并合并 Docker 发布端口；未挂载宿主机网络信息时只显示 Dockdog 网络空间内的监听。预约会参与 Compose 冲突检查，但不能锁定系统端口。</p>
     {error && <div className="resource-message error" role="alert">{error}</div>}
     <section className="panel port-panel"><div className="panel-head"><div><h2>{filtered.length} 个端口记录</h2><p>{loading ? '正在读取端口状态' : `TCP + UDP · ${range.start}-${range.end}`}</p></div><div className="panel-tools"><label className="search"><Search size={15}/><input aria-label="搜索端口" placeholder="端口或服务" value={query} onChange={e => setQuery(e.target.value)}/></label></div></div>
-      <div className="port-filters"><label>协议<select value={protocol} onChange={e => setProtocol(e.target.value)}><option value="all">TCP + UDP</option><option value="tcp">TCP</option><option value="udp">UDP</option></select></label><label>来源<select value={source} onChange={e => setSource(e.target.value)}><option value="all">全部来源</option><option value="主机">主机</option><option value="容器">容器</option><option value="reserved">已预约</option></select></label><label>状态<select value={status} onChange={e => setStatus(e.target.value)}><option value="all">全部状态</option><option value="occupied">当前占用</option><option value="reserved">仅预约</option></select></label><form className="port-reserve-form" onSubmit={reserve}><label>端口<input type="number" min="1" max="65535" required value={reservePort} onChange={e => setReservePort(e.target.value)}/></label><label>协议<select value={reserveProtocol} onChange={e => setReserveProtocol(e.target.value)}><option value="tcp">TCP</option><option value="udp">UDP</option></select></label><label>预约名称<input required maxLength="80" value={owner} onChange={e => setOwner(e.target.value)} placeholder="例如 Jellyfin"/></label><label>有效期<select value={reserveExpiry} onChange={e => setReserveExpiry(Number(e.target.value))}><option value={0}>永久</option><option value={60}>1 小时</option><option value={1440}>1 天</option><option value={10080}>7 天</option><option value={43200}>30 天</option></select></label><button className="secondary-button"><Plus size={14}/>预约</button></form></div>
+      <div className="port-filters"><label>协议<select value={protocol} onChange={e => setProtocol(e.target.value)}><option value="all">TCP + UDP</option><option value="tcp">TCP</option><option value="udp">UDP</option></select></label><label>来源<select value={source} onChange={e => setSource(e.target.value)}><option value="all">全部来源</option><option value="主机">主机</option><option value="容器">容器</option><option value="reserved">已预约</option></select></label><label>状态<select value={status} onChange={e => setStatus(e.target.value)}><option value="all">全部状态</option><option value="occupied">当前占用</option><option value="reserved">仅预约</option></select></label><form className="port-reserve-form" onSubmit={reserve}><label>端口<input type="number" min="1" max="65535" required value={reservePort} onChange={e => setReservePort(e.target.value)}/></label><label>协议<select value={reserveProtocol} onChange={e => setReserveProtocol(e.target.value)}><option value="tcp">TCP</option><option value="udp">UDP</option></select></label><label>预约名称<input required maxLength="80" value={owner} onChange={e => setOwner(e.target.value)} placeholder="例如 music_tag_web"/></label><label>有效期<select value={reserveExpiry} onChange={e => setReserveExpiry(Number(e.target.value))}><option value={0}>永久</option><option value={60}>1 小时</option><option value={1440}>1 天</option><option value={10080}>7 天</option><option value={43200}>30 天</option></select></label><button className="secondary-button"><Plus size={14}/>预约</button></form></div>
       <details className="port-import"><summary>批量导入预约</summary><form onSubmit={importReservations}><label htmlFor="port-import-lines">每行填写端口,协议,名称,到期分钟；0 表示永久</label><textarea id="port-import-lines" value={importText} onChange={e => setImportText(e.target.value)} placeholder={'8080,tcp,media,1440\n5353,udp,discovery,0'} /><button className="secondary-button"><Plus size={14}/>导入</button></form></details>
       {loading ? <div className="empty">正在扫描端口…</div> : !filtered.length ? <div className="empty"><Server size={22}/><strong>没有匹配的端口</strong></div> : <div className="table-wrap"><table className="port-table"><thead><tr><th>端口</th><th>协议</th><th>来源</th><th>服务 / 预约</th><th>备注</th><th>操作</th></tr></thead><tbody>{filtered.map(port => <tr key={`${port.protocol}-${port.port}`}><td><strong>{port.port}</strong></td><td>{port.protocol.toUpperCase()}</td><td><span className={`status-pill ${port.source === '容器' ? 'running' : ''}`}>{port.source}</span></td><td>{port.reservedBy || port.service || '—'}{port.expiresAt && <small className="port-expiry">到期 {new Date(port.expiresAt).toLocaleString()}</small>}</td><td><input className="port-note" aria-label={`${port.protocol.toUpperCase()} ${port.port} 备注`} maxLength="200" defaultValue={port.note || ''} placeholder="添加备注" onBlur={e => e.target.value !== (port.note || '') && updateNote(port, e.target.value)}/></td><td>{port.reservedBy ? <button className="icon-button" title="释放预约" aria-label={`释放 ${port.protocol.toUpperCase()} ${port.port}`} onClick={() => release(port)}><Trash2 size={14}/></button> : '—'}</td></tr>)}</tbody></table></div>}
     </section>

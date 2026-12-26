@@ -1897,6 +1897,32 @@ func api(w http.ResponseWriter, r *http.Request) {
 	if handleAdminAPI(w, r, path) {
 		return
 	}
+	if path == "/launcher/publications" && r.Method == http.MethodGet {
+		w.Header().Set("Cache-Control", "no-store")
+		apps, err := publishedApps()
+		if err != nil {
+			jsonResponse(w, map[string]string{"error": "读取已发布应用失败"}, http.StatusInternalServerError)
+			return
+		}
+		jsonResponse(w, map[string]any{"apps": apps}, http.StatusOK)
+		return
+	}
+	if id, ok := strings.CutPrefix(path, "/launcher/publications/"); ok && (r.Method == http.MethodPatch || r.Method == http.MethodDelete) {
+		var changes map[string]any
+		if r.Method == http.MethodPatch {
+			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&changes) != nil || len(changes) == 0 {
+				jsonResponse(w, map[string]string{"error": "应用设置无效"}, http.StatusBadRequest)
+				return
+			}
+		}
+		result, err := changePublishedApp(id, changes, false)
+		if err != nil {
+			jsonResponse(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+			return
+		}
+		jsonResponse(w, result, http.StatusOK)
+		return
+	}
 	if path == "/ports" && r.Method == http.MethodGet {
 		state, err := loadPortManagerState()
 		if err != nil {
@@ -2633,6 +2659,26 @@ func api(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, map[string]string{"error": "not found"}, 404)
 }
 
+func appRoutes(static fs.FS) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/", api)
+	assets := http.FileServer(http.FS(static))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			switch strings.TrimSuffix(r.URL.Path, "/") {
+			case "/launcher", "/settings", "/overview", "/templates", "/compose", "/images",
+				"/volumes", "/networks", "/ports", "/registries", "/updates", "/deploy":
+				request := r.Clone(r.Context())
+				request.URL.Path = "/"
+				assets.ServeHTTP(w, request)
+				return
+			}
+		}
+		assets.ServeHTTP(w, r)
+	})
+	return mux
+}
+
 func main() {
 	if err := validateStartupAuthentication(); err != nil {
 		log.Fatal(err)
@@ -2653,28 +2699,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/", api)
-	assets := http.FileServer(http.FS(static))
-	mux.HandleFunc("/launcher", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			http.NotFound(w, r)
-			return
-		}
-		request := r.Clone(r.Context())
-		request.URL.Path = "/"
-		assets.ServeHTTP(w, request)
-	})
-	mux.HandleFunc("/settings", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			http.NotFound(w, r)
-			return
-		}
-		request := r.Clone(r.Context())
-		request.URL.Path = "/"
-		assets.ServeHTTP(w, request)
-	})
-	mux.Handle("/", assets)
 	addr := ":"
 	if port := os.Getenv("PORT"); port != "" {
 		addr += port
@@ -2683,7 +2707,7 @@ func main() {
 	}
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           productionMiddleware(mux),
+		Handler:           productionMiddleware(appRoutes(static)),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      90 * time.Second,

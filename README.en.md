@@ -275,9 +275,9 @@ Calling a high-risk tool without `approved` performs no action and returns `409`
 curl -s -i http://localhost:8080/api/agent/tools/manage_project/invoke \
   -H "Authorization: Bearer $DOCKDOG_AGENT_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"arguments":{"name":"jellyfin","action":"restart"}}'
+  -d '{"arguments":{"name":"music_tag_web","action":"restart"}}'
 # HTTP/1.1 409 Conflict
-# {"requiresApproval":true,"tool":{...},"preview":{"name":"jellyfin","action":"restart","impact":"..."}}
+# {"requiresApproval":true,"tool":{...},"preview":{"name":"music_tag_web","action":"restart","impact":"..."}}
 ```
 
 Once the preview looks right, approve explicitly:
@@ -286,8 +286,8 @@ Once the preview looks right, approve explicitly:
 curl -s http://localhost:8080/api/agent/tools/manage_project/invoke \
   -H "Authorization: Bearer $DOCKDOG_AGENT_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"arguments":{"name":"jellyfin","action":"restart"},"approved":true}'
-# {"ok":true,"tool":"manage_project","result":{"ok":true,"name":"jellyfin","action":"restart"}}
+  -d '{"arguments":{"name":"music_tag_web","action":"restart"},"approved":true}'
+# {"ok":true,"tool":"manage_project","result":{"ok":true,"name":"music_tag_web","action":"restart"}}
 ```
 
 Error statuses: `400` for invalid arguments; `404` for an unknown tool; `422` when the preview fails (for example a port conflict or a missing project), with `requiresApproval: false`; `502` when execution fails.

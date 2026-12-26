@@ -245,6 +245,45 @@ func validateScheduledTargets(task scheduledTask) error {
 	return nil
 }
 
+func changeAutomationFromArgs(raw json.RawMessage, preview, remove bool) (any, error) {
+	args, _ := argMap(raw)
+	id := argString(args, "id")
+	tasks := automationSnapshot().Tasks
+	index := slices.IndexFunc(tasks, func(task scheduledTask) bool { return task.ID == id })
+	if index < 0 {
+		return nil, fmt.Errorf("自动化任务不存在")
+	}
+	current := tasks[index]
+	if remove {
+		if preview {
+			return current, nil
+		}
+		return current, deleteScheduledTask(id)
+	}
+	if len(args) < 2 {
+		return nil, fmt.Errorf("请选择要修改的字段")
+	}
+	next := current
+	next.Targets = slices.Clone(current.Targets)
+	if current.RetentionCount != nil {
+		retention := *current.RetentionCount
+		next.RetentionCount = &retention
+	}
+	if err := json.Unmarshal(raw, &next); err != nil {
+		return nil, err
+	}
+	if next.RetentionCount != nil && *next.RetentionCount == 0 {
+		next.RetentionCount = nil
+	}
+	if !validScheduledTask(next) {
+		return nil, fmt.Errorf("任务设置无效：请检查名称、间隔和目标")
+	}
+	if preview {
+		return map[string]any{"before": current, "after": next}, validateScheduledTargets(next)
+	}
+	return saveScheduledTask(next)
+}
+
 func saveScheduledTask(task scheduledTask) (scheduledTask, error) {
 	if !validScheduledTask(task) {
 		return task, fmt.Errorf("任务设置无效：请检查名称、间隔和目标")
@@ -271,6 +310,7 @@ func saveScheduledTask(task scheduledTask) (scheduledTask, error) {
 		for i := range automation.Tasks {
 			if automation.Tasks[i].ID == task.ID {
 				task.LastRun = automation.Tasks[i].LastRun
+				task.LastAttempt = automation.Tasks[i].LastAttempt
 				automation.Tasks[i], found = task, true
 				break
 			}
@@ -292,7 +332,7 @@ func deleteScheduledTask(id string) error {
 	if automationRunning[id] {
 		return fmt.Errorf("任务正在运行，暂不能删除")
 	}
-	previous := automation.Tasks
+	previous := slices.Clone(automation.Tasks)
 	automation.Tasks = slices.DeleteFunc(automation.Tasks, func(task scheduledTask) bool { return task.ID == id })
 	if len(previous) == len(automation.Tasks) {
 		return fmt.Errorf("自动化任务不存在")

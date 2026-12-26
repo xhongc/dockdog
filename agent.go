@@ -277,7 +277,7 @@ func legacyAgentTools() []agentTool {
 				}
 				return map[string]any{"name": input.Name, "yaml": agentRedactCompose(yaml), "override": agentRedactCompose(override), "environment": keys}, nil
 			}},
-		{Name: "check_image_update", Parameters: `{"type":"object","properties":{"image":{"type":"string","description":"镜像引用，例如 jellyfin/jellyfin:latest"}},"required":["image"],"additionalProperties":false}`,
+		{Name: "check_image_update", Parameters: `{"type":"object","properties":{"image":{"type":"string","description":"镜像引用，例如 xhongc/music_tag_web:latest"}},"required":["image"],"additionalProperties":false}`,
 			Description: "对比本地与 Registry 的镜像 digest，判断是否有更新。",
 			Run: func(ctx context.Context, state *agentTurnState, args json.RawMessage) (any, error) {
 				var input struct {

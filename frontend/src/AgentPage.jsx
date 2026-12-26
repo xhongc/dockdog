@@ -1,7 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { AlertTriangle, ArrowUpRight, Ban, Check, Clock3, History, Loader2, MessageSquare, Plus, RefreshCw, Send, Settings2, ShieldAlert, ShieldCheck, Terminal, Wrench, X } from 'lucide-react'
 
 const sessionStorageKey = 'dockdog.agent.session'
+const messageMarkdownPlugins = [remarkGfm]
+
+function MessageMarkdown({ children, className = '' }) {
+  return <div className={`aw-markdown ${className}`}>
+    <Markdown remarkPlugins={messageMarkdownPlugins} skipHtml disallowedElements={['img']}>{children}</Markdown>
+  </div>
+}
 const savedSessionId = () => { try { return sessionStorage.getItem(sessionStorageKey) || '' } catch { return '' } }
 const storeSessionId = id => { try { if (id) sessionStorage.setItem(sessionStorageKey, id); else sessionStorage.removeItem(sessionStorageKey) } catch {} }
 
@@ -42,7 +51,7 @@ function RunCard({ run, approverBusy, onDecide }) {
   const [statusLabel, statusTone] = runStatus[run.status] || [run.status, 'is-muted']
   const live = isLive(run.status)
   return <article className="aw-turn">
-    <div className="aw-prompt"><span>你</span><p>{run.prompt}</p></div>
+    <div className="aw-prompt"><span>你</span><MessageMarkdown>{run.prompt}</MessageMarkdown></div>
     <div className="aw-agent">
       <div className="aw-agent-head">
         <span className="aw-agent-mark">D</span>
@@ -75,7 +84,7 @@ function RunCard({ run, approverBusy, onDecide }) {
         })}
       </ol>}
       {run.status === 'awaiting_approval' && !!run.pending?.length && <ApprovalCard run={run} busy={approverBusy} onDecide={onDecide}/>}
-      {run.reply && <p className="aw-reply">{run.reply}</p>}
+      {run.reply && <MessageMarkdown className="aw-reply">{run.reply}</MessageMarkdown>}
       {run.error && <div className="aw-run-error" role="alert"><AlertTriangle size={14}/><span>{run.error}</span></div>}
     </div>
   </article>

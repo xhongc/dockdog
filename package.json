@@ -3,7 +3,18 @@
   "private": true,
   "version": "0.2.0",
   "type": "module",
-  "scripts": { "build": "vite --config frontend/vite.config.js build" },
-  "dependencies": { "@vitejs/plugin-react": "latest", "lucide-react": "latest", "react": "latest", "react-dom": "latest", "tailwindcss": "latest", "@tailwindcss/vite": "latest", "vite": "latest" },
-  "devDependencies": {}
+  "scripts": {
+    "build": "vite --config frontend/vite.config.js build"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "latest",
+    "@vitejs/plugin-react": "latest",
+    "lucide-react": "latest",
+    "react": "latest",
+    "react-dom": "latest",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "tailwindcss": "latest",
+    "vite": "latest"
+  }
 }
