@@ -1672,19 +1672,11 @@ func systemInfo() map[string]any {
 
 func api(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api")
-	if handleAgentSessions(w, r, path) {
+	if handleAgentAPI(w, r, path) {
 		return
 	}
 	if path == "/ai/settings" {
 		aiSettingsHandler(w, r)
-		return
-	}
-	if path == "/ai/draft" && r.Method == http.MethodPost {
-		aiDraftHandler(w, r)
-		return
-	}
-	if path == "/ai/chat" && r.Method == http.MethodPost {
-		agentChatHandler(w, r)
 		return
 	}
 	if path == "/session" && r.Method == http.MethodGet {
@@ -2474,44 +2466,9 @@ func api(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, map[string]string{"error": "操作无效"}, 400)
 			return
 		}
-		if req.Action == "rollback" {
-			if err := rollbackProject(name); err != nil {
-				jsonResponse(w, map[string]string{"error": err.Error()}, 409)
-				return
-			}
-			yaml, err := projectYAML(name)
-			if err != nil {
-				_ = rollbackProject(name)
-				jsonResponse(w, map[string]string{"error": err.Error()}, http.StatusInternalServerError)
-				return
-			}
-			if err := runComposeProject(name, yaml, "rollback"); err != nil {
-				rollbackErr := rollbackProject(name)
-				if rollbackErr == nil {
-					if currentYAML, readErr := projectYAML(name); readErr == nil {
-						rollbackErr = runComposeProject(name, currentYAML, "deploy")
-					}
-				}
-				if rollbackErr != nil {
-					err = fmt.Errorf("回滚失败: %v；恢复当前版本失败: %v", err, rollbackErr)
-				}
-				jsonResponse(w, map[string]string{"error": err.Error()}, http.StatusInternalServerError)
-				return
-			}
-		} else {
-			yaml, err := projectYAML(name)
-			if err != nil {
-				jsonResponse(w, map[string]string{"error": err.Error()}, 404)
-				return
-			}
-			if req.Action != "start" && req.Action != "stop" && req.Action != "restart" && req.Action != "update" {
-				jsonResponse(w, map[string]string{"error": "不支持的项目操作"}, 400)
-				return
-			}
-			if err := runComposeProject(name, yaml, req.Action); err != nil {
-				jsonResponse(w, map[string]string{"error": err.Error()}, 500)
-				return
-			}
+		if status, err := performProjectAction(name, req.Action); err != nil {
+			jsonResponse(w, map[string]string{"error": err.Error()}, status)
+			return
 		}
 		jsonResponse(w, map[string]string{"ok": "true", "action": req.Action}, 200)
 		return
@@ -2585,14 +2542,27 @@ func api(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, map[string]any{"error": "替换现有项目需要明确确认", "requiresConfirmation": true}, http.StatusConflict)
 			return
 		}
-		item, err := newJob("compose-deploy", name)
+		item, err := startComposeDeploy(name, req.YAML, req.Environment, req.Override, req.Replace)
 		if err != nil {
 			jsonResponse(w, map[string]string{"error": "创建部署任务失败: " + err.Error()}, http.StatusInternalServerError)
 			return
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		deployCancels.Store(item.ID, cancel)
-		go func(jobID, projectName, yaml, environment, override string, replace bool) {
+		jsonResponse(w, map[string]string{"id": item.ID, "jobId": item.ID, "project": name, "status": item.Status}, http.StatusAccepted)
+		return
+	}
+	jsonResponse(w, map[string]string{"error": "not found"}, 404)
+}
+
+// startComposeDeploy 后台部署 Compose 项目，HTTP 接口与 Agent 部署工具共用。
+// 调用前必须已完成预检与确认检查。
+func startComposeDeploy(name, yaml, environment, override string, replace bool) (*job, error) {
+	item, err := newJob("compose-deploy", name)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	deployCancels.Store(item.ID, cancel)
+	go func(jobID, projectName, yaml, environment, override string, replace bool) {
 			defer cancel()
 			defer deployCancels.Delete(jobID)
 			unlock := lockComposeProject(projectName)
@@ -2669,11 +2639,46 @@ func api(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
-		}(item.ID, name, req.YAML, req.Environment, req.Override, req.Replace)
-		jsonResponse(w, map[string]string{"id": item.ID, "jobId": item.ID, "project": name, "status": item.Status}, http.StatusAccepted)
-		return
+	}(item.ID, name, yaml, environment, override, replace)
+	return item, nil
+}
+
+// performProjectAction 执行已保存项目的操作，返回适合 HTTP 响应的状态码。
+func performProjectAction(name, action string) (int, error) {
+	if action == "rollback" {
+		if err := rollbackProject(name); err != nil {
+			return http.StatusConflict, err
+		}
+		yaml, err := projectYAML(name)
+		if err != nil {
+			_ = rollbackProject(name)
+			return http.StatusInternalServerError, err
+		}
+		if err := runComposeProject(name, yaml, "rollback"); err != nil {
+			rollbackErr := rollbackProject(name)
+			if rollbackErr == nil {
+				if currentYAML, readErr := projectYAML(name); readErr == nil {
+					rollbackErr = runComposeProject(name, currentYAML, "deploy")
+				}
+			}
+			if rollbackErr != nil {
+				err = fmt.Errorf("回滚失败: %v；恢复当前版本失败: %v", err, rollbackErr)
+			}
+			return http.StatusInternalServerError, err
+		}
+		return http.StatusOK, nil
 	}
-	jsonResponse(w, map[string]string{"error": "not found"}, 404)
+	yaml, err := projectYAML(name)
+	if err != nil {
+		return http.StatusNotFound, err
+	}
+	if action != "start" && action != "stop" && action != "restart" && action != "update" {
+		return http.StatusBadRequest, fmt.Errorf("不支持的项目操作")
+	}
+	if err := runComposeProject(name, yaml, action); err != nil {
+		return http.StatusInternalServerError, err
+	}
+	return http.StatusOK, nil
 }
 
 func main() {

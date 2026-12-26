@@ -11,11 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"regexp"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -94,211 +90,257 @@ func aiSettingsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func parseAIDraft(output []byte) (aiDraft, error) {
-	var draft aiDraft
-	text := strings.TrimSpace(string(output))
-	if strings.HasPrefix(text, "```json") {
-		text = strings.TrimPrefix(text, "```json")
-		text = strings.TrimSuffix(strings.TrimSpace(text), "```")
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(text)), &draft); err != nil || draft.Name == "" || draft.YAML == "" {
-		return aiDraft{}, errors.New("AI 未返回有效的 Compose 草稿，请重新生成")
-	}
-	if len(draft.YAML)+len(draft.Environment)+len(draft.Override) > 3<<20 {
-		return aiDraft{}, errors.New("AI 生成的配置过大")
-	}
-	return draft, nil
+// OpenAI 兼容的聊天消息与工具调用类型。
+type llmMessage struct {
+	Role       string         `json:"role"`
+	Content    string         `json:"content"`
+	ToolCalls  []llmToolCall  `json:"tool_calls,omitempty"`
+	ToolCallID string         `json:"tool_call_id,omitempty"`
+	Name       string         `json:"name,omitempty"`
 }
 
-func generateAIDraft(ctx context.Context, request string) (aiDraft, error) {
-	output, err := runPigo(ctx, "你是 NAS Docker Compose 配置助手。只返回一个 JSON 对象，字段为 name、yaml、environment、override，均为字符串。name 用小写英文字母、数字和连字符。yaml 是可部署的 Compose 配置。仅使用用户明确要求的端口和宿主机目录；默认用 Docker 命名卷保存数据。不得使用 privileged、host 网络、Docker socket 或危险挂载。需要密码时在 environment 中使用可编辑的占位值。不要 Markdown 或解释。", request)
-	if err != nil {
-		return aiDraft{}, err
-	}
-	return parseAIDraft(output)
+type llmToolCall struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
 }
 
-func runPigo(ctx context.Context, systemPrompt, request string) ([]byte, error) {
+type llmTool struct {
+	Type     string           `json:"type"`
+	Function llmToolFunction  `json:"function"`
+}
+
+type llmToolFunction struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Parameters  json.RawMessage `json:"parameters"`
+}
+
+type llmResult struct {
+	Content   string
+	ToolCalls []llmToolCall
+}
+
+const (
+	llmMaxContent    = 256 << 10
+	llmMaxArguments  = 512 << 10
+	llmErrorBodySize = 4096
+	llmRequestLimit  = 4 << 20
+)
+
+var llmHTTPClient = &http.Client{
+	Timeout: 2 * time.Minute,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// chatCompletion 调用一次模型。onDelta 在流式输出时收到文本片段。
+func chatCompletion(ctx context.Context, messages []llmMessage, tools []llmTool, onDelta func(string)) (llmResult, error) {
 	settings, err := loadAISettings()
 	if err != nil {
-		return nil, errors.New("读取 AI 设置失败")
+		return llmResult{}, errors.New("读取 AI 设置失败")
 	}
 	if settings.Model == "" || settings.BaseURL == "" {
-		return nil, errors.New("请先在设置页配置 AI 模型和 API 地址")
+		return llmResult{}, errors.New("请先在设置页配置 AI 模型和 API 地址")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
-	home, err := os.MkdirTemp("", "dockdog-ai-")
+	body := struct {
+		Model    string        `json:"model"`
+		Messages []llmMessage  `json:"messages"`
+		Tools    []llmTool     `json:"tools,omitempty"`
+		Stream   bool          `json:"stream"`
+	}{Model: settings.Model, Messages: messages, Tools: tools, Stream: true}
+	payload, err := json.Marshal(body)
 	if err != nil {
-		return nil, errors.New("无法创建 AI 临时会话")
+		return llmResult{}, fmt.Errorf("对话内容无法序列化: %w", err)
 	}
-	defer os.RemoveAll(home)
-	cmd := exec.CommandContext(ctx, "pigo", "--no-tools", "--no-skills", "--no-prompt-templates", "--protocol", "openai", "--base-url", settings.BaseURL, "--model", settings.Model,
-		"--system-prompt", systemPrompt, "-p", request)
-	cmd.Dir = home
-	key := os.Getenv("DOCKDOG_AI_API_KEY")
+	if len(payload) > llmRequestLimit {
+		return llmResult{}, errors.New("对话内容超过模型限制，请新建对话")
+	}
+	key := strings.TrimSpace(os.Getenv("DOCKDOG_AI_API_KEY"))
 	if key == "" {
 		key = "unused"
 	}
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "OPENAI_API_KEY=" + key}
-	output, err := cmd.Output()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(settings.BaseURL, "/")+"/chat/completions", bytes.NewReader(payload))
+	if err != nil {
+		return llmResult{}, errors.New("模型 API 地址无效")
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+key)
+	request.Header.Set("Accept", "text/event-stream")
+	response, err := llmHTTPClient.Do(request)
 	if ctx.Err() != nil {
-		return nil, fmt.Errorf("AI 生成超时或已取消: %w", ctx.Err())
+		return llmResult{}, ctx.Err()
 	}
 	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return nil, errors.New("未安装 pigo")
-		}
-		return nil, errors.New("AI 生成失败，请检查模型地址和凭据")
+		return llmResult{}, errors.New("连接模型服务失败，请检查模型地址和网络")
 	}
-	return output, nil
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode > 299 {
+		return llmResult{}, fmt.Errorf("模型服务返回 HTTP %d: %s", response.StatusCode, llmErrorMessage(io.LimitReader(response.Body, llmErrorBodySize)))
+	}
+	result, err := readLLMStream(response.Header.Get("Content-Type"), response.Body, onDelta)
+	if err != nil {
+		if ctx.Err() != nil {
+			return llmResult{}, ctx.Err()
+		}
+		return llmResult{}, err
+	}
+	return result, nil
 }
 
-type pigoSessionEvent struct {
-	Type      string `json:"type"`
-	SessionID string `json:"sessionId"`
-	Text      string `json:"text"`
+// llmErrorMessage 从错误响应中提取可读信息，不回显原始响应。
+func llmErrorMessage(body io.Reader) string {
+	raw, _ := io.ReadAll(io.LimitReader(body, llmErrorBodySize))
+	var parsed struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(raw, &parsed)
+	message := parsed.Error.Message
+	if message == "" {
+		message = parsed.Message
+	}
+	message = strings.TrimSpace(message)
+	if message == "" {
+		return "请检查模型名称、API 地址和凭据"
+	}
+	if runes := []rune(message); len(runes) > 300 {
+		message = string(runes[:300]) + "…"
+	}
+	return message
 }
 
-var pigoSessionIDPattern = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[0-9]{6}$`)
-
-func parsePigoSessionOutput(output []byte) (string, string, error) {
-	return readPigoSessionOutput(bytes.NewReader(output))
+type llmStreamDelta struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+	ToolCalls []struct {
+		Index    int    `json:"index"`
+		ID       string `json:"id"`
+		Type     string `json:"type"`
+		Function struct {
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		} `json:"function"`
+	} `json:"tool_calls"`
 }
 
-func readPigoSessionOutput(output io.Reader) (string, string, error) {
-	var sessionID, message string
-	scanner := bufio.NewScanner(output)
-	scanner.Buffer(make([]byte, 4096), 1<<20)
-	var parseErr error
+// readLLMStream 解析流式响应；服务端忽略 stream 时回退为整包 JSON。
+func readLLMStream(contentType string, body io.Reader, onDelta func(string)) (llmResult, error) {
+	if !strings.HasPrefix(strings.ToLower(contentType), "text/event-stream") {
+		raw, err := io.ReadAll(io.LimitReader(body, llmRequestLimit))
+		if err != nil {
+			return llmResult{}, errors.New("读取模型响应失败")
+		}
+		var complete struct {
+			Choices []struct {
+				Message struct {
+					Content   string        `json:"content"`
+					ToolCalls []llmToolCall `json:"tool_calls"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal(raw, &complete) != nil || len(complete.Choices) == 0 {
+			return llmResult{}, errors.New("模型未返回有效回复，请确认模型支持工具调用")
+		}
+		message := complete.Choices[0].Message
+		if len(message.Content) > llmMaxContent {
+			return llmResult{}, errors.New("模型回复过长，已中止")
+		}
+		for _, call := range message.ToolCalls {
+			if len(call.Function.Arguments) > llmMaxArguments {
+				return llmResult{}, errors.New("模型工具调用过大，已中止")
+			}
+		}
+		if message.Content == "" && len(message.ToolCalls) == 0 {
+			return llmResult{}, errors.New("模型未返回有效回复，请重试")
+		}
+		return llmResult{Content: message.Content, ToolCalls: message.ToolCalls}, nil
+	}
+	buffered := bufio.NewReaderSize(body, 64<<10)
+	var calls []*llmToolCall
+	var arguments []string
+	var content strings.Builder
+	scanner := bufio.NewScanner(buffered)
+	scanner.Buffer(make([]byte, 64<<10), 1<<20)
+	finished := false
 	for scanner.Scan() {
-		var event pigoSessionEvent
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			parseErr = fmt.Errorf("Agent session 输出无效")
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data:") {
 			continue
 		}
-		switch event.Type {
-		case "agent_start":
-			if event.SessionID != "" {
-				sessionID = event.SessionID
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "[DONE]" {
+			finished = true
+			break
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta llmStreamDelta `json:"delta"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal([]byte(data), &chunk) != nil {
+			return llmResult{}, errors.New("模型响应格式无效")
+		}
+		for _, choice := range chunk.Choices {
+			if choice.Delta.Content != "" {
+				content.WriteString(choice.Delta.Content)
+				if content.Len() > llmMaxContent {
+					return llmResult{}, errors.New("模型回复过长，已中止")
+				}
+				if onDelta != nil {
+					onDelta(choice.Delta.Content)
+				}
 			}
-		case "turn_end":
-			if event.Text != "" {
-				message = event.Text
+			for _, part := range choice.Delta.ToolCalls {
+				for len(calls) <= part.Index {
+					calls = append(calls, nil)
+					arguments = append(arguments, "")
+				}
+				if calls[part.Index] == nil {
+					calls[part.Index] = &llmToolCall{ID: part.ID, Type: "function"}
+				}
+				call := calls[part.Index]
+				if part.ID != "" {
+					call.ID = part.ID
+				}
+				if part.Type != "" {
+					call.Type = part.Type
+				}
+				call.Function.Name += part.Function.Name
+				arguments[part.Index] += part.Function.Arguments
+				total := 0
+				for _, item := range arguments {
+					total += len(item)
+				}
+				if total > llmMaxArguments {
+					return llmResult{}, errors.New("模型工具调用过大，已中止")
+				}
 			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		_, _ = io.Copy(io.Discard, output)
-		return "", "", err
+		return llmResult{}, errors.New("读取模型响应失败")
 	}
-	if parseErr != nil {
-		return "", "", parseErr
+	if !finished && content.Len() == 0 && len(calls) == 0 {
+		return llmResult{}, errors.New("模型响应为空或中途中断，请重试")
 	}
-	if !pigoSessionIDPattern.MatchString(sessionID) || message == "" {
-		return "", "", fmt.Errorf("Agent 未返回有效 session 或回复")
-	}
-	return message, sessionID, nil
-}
-
-var pigoSessionLocks sync.Map
-
-func lockPigoSession(sessionID string) func() {
-	if sessionID == "" {
-		return func() {}
-	}
-	value, _ := pigoSessionLocks.LoadOrStore(sessionID, &sync.Mutex{})
-	lock := value.(*sync.Mutex)
-	lock.Lock()
-	return lock.Unlock
-}
-
-func runPigoSession(ctx context.Context, systemPrompt, request, resumeID string) ([]byte, string, error) {
-	settings, err := loadAISettings()
-	if err != nil {
-		return nil, "", errors.New("读取 AI 设置失败")
-	}
-	if settings.Model == "" || settings.BaseURL == "" {
-		return nil, "", errors.New("请先在设置页配置 AI 模型和 API 地址")
-	}
-	if resumeID != "" && !pigoSessionIDPattern.MatchString(resumeID) {
-		return nil, "", errors.New("Agent session 标识无效，请新建对话")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
-	home, err := os.MkdirTemp("", "dockdog-ai-")
-	if err != nil {
-		return nil, "", errors.New("无法创建 AI 临时会话")
-	}
-	defer os.RemoveAll(home)
-	pigoHome := filepath.Join(dataDir(), "agent-runtime")
-	if err := os.MkdirAll(pigoHome, 0700); err != nil {
-		return nil, "", errors.New("无法创建 Agent 会话存储")
-	}
-	if err := os.Chmod(pigoHome, 0700); err != nil {
-		return nil, "", errors.New("无法保护 Agent 会话存储")
-	}
-	args := []string{"--no-tools", "--no-skills", "--no-prompt-templates", "--protocol", "openai", "--base-url", settings.BaseURL, "--model", settings.Model, "--system-prompt", systemPrompt, "--output-format", "stream-json"}
-	if resumeID != "" {
-		args = append(args, "--resume", resumeID)
-	}
-	args = append(args, "-p", request)
-	cmd := exec.CommandContext(ctx, "pigo", args...)
-	cmd.Dir = home
-	key := os.Getenv("DOCKDOG_AI_API_KEY")
-	if key == "" {
-		key = "unused"
-	}
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "PIGO_HOME=" + pigoHome, "OPENAI_API_KEY=" + key}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, "", err
-	}
-	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return nil, "", errors.New("未安装 pigo")
+	ordered := make([]llmToolCall, 0, len(calls))
+	for index, call := range calls {
+		if call == nil {
+			continue
 		}
-		return nil, "", errors.New("无法启动 pigo")
+		call.Function.Arguments = arguments[index]
+		if call.ID == "" || call.Function.Name == "" {
+			return llmResult{}, errors.New("模型工具调用不完整")
+		}
+		ordered = append(ordered, *call)
 	}
-	message, sessionID, parseErr := readPigoSessionOutput(stdout)
-	err = cmd.Wait()
-	if ctx.Err() != nil {
-		return nil, "", fmt.Errorf("AI 生成超时或已取消: %w", ctx.Err())
+	if content.Len() == 0 && len(ordered) == 0 {
+		return llmResult{}, errors.New("模型未返回有效回复，请重试")
 	}
-	if err != nil {
-		return nil, "", errors.New("AI 生成失败，请检查模型地址和凭据")
-	}
-	if parseErr != nil {
-		return nil, "", parseErr
-	}
-	if resumeID != "" && sessionID != resumeID {
-		return nil, "", errors.New("Agent 恢复了错误的 session，请新建对话")
-	}
-	return []byte(message), sessionID, nil
-}
-
-func aiDraftHandler(w http.ResponseWriter, r *http.Request) {
-	if !authenticated(r) {
-		jsonResponse(w, map[string]string{"error": "需要登录"}, http.StatusUnauthorized)
-		return
-	}
-	var request struct {
-		Prompt string `json:"prompt"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&request); err != nil || len(strings.TrimSpace(request.Prompt)) < 5 {
-		jsonResponse(w, map[string]string{"error": "请描述要部署的应用"}, http.StatusBadRequest)
-		return
-	}
-	request.Prompt = strings.TrimSpace(request.Prompt)
-	if len(request.Prompt) > 4000 {
-		jsonResponse(w, map[string]string{"error": "需求描述过长"}, http.StatusBadRequest)
-		return
-	}
-	result, err := generateAIDraft(r.Context(), request.Prompt)
-	if err != nil {
-		jsonResponse(w, map[string]string{"error": err.Error()}, http.StatusBadGateway)
-		return
-	}
-	jsonResponse(w, result, http.StatusOK)
+	return llmResult{Content: content.String(), ToolCalls: ordered}, nil
 }

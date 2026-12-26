@@ -5,70 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
-
-func TestParseAIDraft(t *testing.T) {
-	valid := []byte("```json\n{\"name\":\"jellyfin\",\"yaml\":\"services:\\n  jellyfin:\\n    image: jellyfin/jellyfin\",\"environment\":\"\",\"override\":\"\"}\n```")
-	draft, err := parseAIDraft(valid)
-	if err != nil || draft.Name != "jellyfin" {
-		t.Fatalf("valid draft: %+v, %v", draft, err)
-	}
-	for _, output := range []string{"not JSON", `{}`, `{"name":"x","yaml":""}`} {
-		if _, err := parseAIDraft([]byte(output)); err == nil {
-			t.Fatalf("accepted invalid draft %q", output)
-		}
-	}
-}
-
-func TestParsePigoSessionOutput(t *testing.T) {
-	output := []byte("{\"type\":\"agent_start\",\"sessionId\":\"20261102-123456-123456\"}\n" +
-		"{\"type\":\"message_update\",\"text\":\"partial\"}\n" +
-		"{\"type\":\"turn_end\",\"text\":\"final reply\"}\n")
-	message, sessionID, err := parsePigoSessionOutput(output)
-	if err != nil || message != "final reply" || sessionID != "20261102-123456-123456" {
-		t.Fatalf("parsed message=%q session=%q err=%v", message, sessionID, err)
-	}
-	if _, _, err := parsePigoSessionOutput([]byte("{\"type\":\"turn_end\",\"text\":\"reply\"}\n")); err == nil {
-		t.Fatal("stream without resumable session ID was accepted")
-	}
-}
-
-func TestRunPigoSessionCreatesAndResumesSession(t *testing.T) {
-	dataDir := t.TempDir()
-	t.Setenv("DOCKDOG_DATA_DIR", dataDir)
-	if _, err := saveAISettings(aiSettings{Model: "test-model", BaseURL: "https://example.test/v1"}); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(t.TempDir(), "bin")
-	if err := os.Mkdir(bin, 0700); err != nil {
-		t.Fatal(err)
-	}
-	const id = "20261102-123456-123456"
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$PIGO_HOME/args\"\nprintf '%s\\n' '{\"type\":\"agent_start\",\"sessionId\":\"" + id + "\"}' '{\"type\":\"turn_end\",\"text\":\"reply\"}'\n"
-	if err := os.WriteFile(filepath.Join(bin, "pigo"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if _, got, err := runPigoSession(context.Background(), "system", "first turn", ""); err != nil || got != id {
-		t.Fatalf("new session id=%q err=%v", got, err)
-	}
-	argsPath := filepath.Join(dataDir, "agent-runtime", "args")
-	args, err := os.ReadFile(argsPath)
-	if err != nil || strings.Contains(string(args), "--resume") || !strings.Contains(string(args), "--output-format stream-json") {
-		t.Fatalf("first invocation args=%q err=%v", args, err)
-	}
-	if _, got, err := runPigoSession(context.Background(), "system", "next turn", id); err != nil || got != id {
-		t.Fatalf("resumed session id=%q err=%v", got, err)
-	}
-	args, err = os.ReadFile(argsPath)
-	if err != nil || !strings.Contains(string(args), "--resume "+id) {
-		t.Fatalf("resume invocation args=%q err=%v", args, err)
-	}
-}
 
 func TestAISettingsEndpointAndPersistence(t *testing.T) {
 	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
@@ -114,5 +53,90 @@ func TestAISettingsEndpointAndPersistence(t *testing.T) {
 		if response.Code != http.StatusBadRequest {
 			t.Fatalf("invalid settings accepted: %d %s", response.Code, body)
 		}
+	}
+}
+
+// newFakeModel 返回一个按次序回复 SSE 响应的假 OpenAI 兼容服务。
+func newFakeModel(t *testing.T, responses ...string) *httptest.Server {
+	t.Helper()
+	index := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		if index >= len(responses) {
+			http.Error(w, `{"error":{"message":"对话轮次超出测试脚本"}}`, http.StatusInternalServerError)
+			return
+		}
+		response := responses[index]
+		index++
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(response))
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func sseResponse(chunks ...string) string {
+	var builder strings.Builder
+	for _, chunk := range chunks {
+		builder.WriteString("data: " + chunk + "\n\n")
+	}
+	builder.WriteString("data: [DONE]\n\n")
+	return builder.String()
+}
+
+func sseText(text string) string {
+	payload, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]any{"content": text}}}})
+	return string(payload)
+}
+
+func sseToolCall(name, arguments string) string {
+	payload, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]any{
+		"tool_calls": []map[string]any{{"index": 0, "id": "call_test", "type": "function", "function": map[string]string{"name": name, "arguments": arguments}}},
+	}}}})
+	return string(payload)
+}
+
+func TestReadLLMStreamParsesToolCallsAndText(t *testing.T) {
+	result, err := readLLMStream("text/event-stream", strings.NewReader(
+		sseResponse(sseText("你好"), sseToolCall("ask_user", `{"fields":[]}`), sseText("！")),
+	), nil)
+	if err != nil {
+		t.Fatalf("stream parse: %v", err)
+	}
+	if result.Content != "你好！" || len(result.ToolCalls) != 1 || result.ToolCalls[0].Function.Name != "ask_user" {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	body, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"message": map[string]any{
+		"content": "直接回复", "tool_calls": []map[string]any{{"id": "c1", "type": "function", "function": map[string]string{"name": "list_ports", "arguments": "{}"}}},
+	}}}})
+	result, err = readLLMStream("application/json", strings.NewReader(string(body)), nil)
+	if err != nil || result.Content != "直接回复" || len(result.ToolCalls) != 1 {
+		t.Fatalf("non-stream fallback: %+v, %v", result, err)
+	}
+	if _, err := readLLMStream("text/event-stream", strings.NewReader(""), nil); err == nil {
+		t.Fatal("empty stream accepted")
+	}
+	if _, err := readLLMStream("text/event-stream", strings.NewReader("data: not-json\n\n"), nil); err == nil {
+		t.Fatal("invalid stream accepted")
+	}
+}
+
+func TestChatCompletionSurfacesUpstreamErrors(t *testing.T) {
+	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"bad key"}}`))
+	}))
+	defer server.Close()
+	if _, err := saveAISettings(aiSettings{Model: "test-model", BaseURL: server.URL}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := chatCompletion(context.Background(), []llmMessage{{Role: "user", Content: "hi"}}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "bad key") {
+		t.Fatalf("expected upstream error message, got %v", err)
 	}
 }
