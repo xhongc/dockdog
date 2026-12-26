@@ -53,10 +53,16 @@ type PendingCall struct {
 	Risk        Risk            `json:"risk"`
 	Arguments   json.RawMessage `json:"arguments"`
 	Preview     any             `json:"preview,omitempty"`
-	// Secrets lists the DOCKDOG_SECRET_* placeholders in the raw arguments. The
-	// workbench renders one password field per entry and posts the values back
-	// with the approval; the runtime substitutes them in memory only.
+	// Secrets lists the DOCKDOG_SECRET_* placeholders in the raw arguments that
+	// still need a value. The workbench renders one password field per entry and
+	// posts the values back with the approval; the runtime substitutes them in
+	// memory only.
 	Secrets []string `json:"secrets,omitempty"`
+	// ReusedSecrets lists placeholders whose value was found by the tool (for
+	// example a credential already stored for the project being updated). Those
+	// values never leave process memory: they are not listed in Secrets, not
+	// persisted, and not shown to the model.
+	ReusedSecrets []string `json:"reusedSecrets,omitempty"`
 }
 
 // Run is one agent turn: a user prompt, zero or more tool calls and a final reply.

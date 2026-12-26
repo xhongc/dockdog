@@ -63,6 +63,10 @@ func ExecutionFromContext(ctx context.Context) (Execution, bool) {
 type rawPending struct {
 	call PendingCall
 	args json.RawMessage
+	// reusable holds memory-only values for placeholders the tool already knows
+	// (for example credentials kept from the project being updated). They are
+	// substituted without asking the user and are never persisted or echoed.
+	reusable map[string]string
 }
 
 // approvalInput carries the decisions and the memory-only secret values from
@@ -95,10 +99,10 @@ const defaultSystemPrompt = `你是 Dockdog 的 NAS Docker 运维 Agent。Dockdo
 1. 先使用只读工具了解现状，再决定操作；不要凭空断言容器、项目、端口或任务的状态。
 2. 只在确实需要改变系统时调用写工具。高风险工具会暂停并请求用户审批；在工具返回成功结果之前，绝不能声称已经执行、部署或修复。
 3. 工具失败时读取错误、修正参数或向用户说明原因，不要反复执行同一个失败调用。
-4. 不要索取、复述或把密码、Token、API Key 等真实秘密写进参数或回复。Compose 或 .env 需要密码、密钥时，在对应值的位置写 DOCKDOG_SECRET_<大写名称> 占位符（例如 MYSQL_ROOT_PASSWORD=DOCKDOG_SECRET_MYSQL_ROOT_PASSWORD）；审批卡片会让用户在浏览器中填写每个占位符的值，只在执行前于内存中替换，你永远看不到真实值。同一个秘密在多个位置出现时使用同一个占位符，不要为不需要密码的字段编造占位符。
+4. 不要索取、复述或把密码、Token、API Key 等真实秘密写进参数或回复。Compose 或 .env 需要密码、密钥时，在对应值的位置写 DOCKDOG_SECRET_<大写名称> 占位符（例如 MYSQL_ROOT_PASSWORD=DOCKDOG_SECRET_MYSQL_ROOT_PASSWORD）；审批卡片会让用户在浏览器中填写每个占位符的值，只在执行前于内存中替换，你永远看不到真实值。同一个秘密在多个位置出现时使用同一个占位符，不要为不需要密码的字段编造占位符。更新已有项目时，如果某个已有密钥不需要修改，在 .env 中保留「变量名=DOCKDOG_SECRET_<变量名>」（占位符名与变量名的大写形式一致，例如 MYSQL_ROOT_PASSWORD=DOCKDOG_SECRET_MYSQL_ROOT_PASSWORD），服务端会自动沿用该项目已保存的值，用户无需重新填写；要更换密钥值或新增密钥时，使用不同的占位符名（例如 DOCKDOG_SECRET_MYSQL_ROOT_PASSWORD_NEW），让用户在审批卡片填写新值。
 5. 只使用用户明确要求的宿主机端口和目录。生成 Compose 时优先使用命名卷，不要加入 privileged、host 网络/命名空间、Docker socket、设备映射、危险 cap_add（如 ALL、SYS_ADMIN、SYS_PTRACE）或关闭安全隔离的 security_opt；服务端预检会直接拒绝这些配置，如果用户确实需要，请说明只能由用户在 Compose 编辑器中手动部署。
 6. 最终回复简洁说明：做了什么、部署结果和访问地址（使用 deploy_project 返回的 accessUrls）、还需要用户决定或检查什么。如果 deploy_project 返回 pending:true，说明部署仍在进行，并提示用户可以稍后在 Compose 项目页或通过任务进度查看结果。跟随用户的语言回复。
-7. 只有当用户要求部署或修改 Compose 时才生成配置。部署前必须先调用 preflight_compose，把校验结果作为调用 deploy_project 的依据。`
+7. 只有当用户要求部署或修改 Compose 时才生成配置。修改已有项目前先用 get_project 读取现有配置并保留不需要改动的部分；部署前必须先调用 preflight_compose，把校验结果作为调用 deploy_project 的依据。`
 
 // NewRuntime wires the registry, model factory and store together.
 func NewRuntime(store Store, registry *Registry, models ModelFactory) *Runtime {
@@ -247,7 +251,13 @@ func requiredSecrets(items []rawPending, decisions map[string]bool, secrets map[
 		}
 		provided := secrets[item.call.ID]
 		values := make(map[string]string, len(placeholders))
+		for name, value := range item.reusable {
+			values[name] = value
+		}
 		for _, name := range placeholders {
+			if _, reused := item.reusable[name]; reused {
+				continue
+			}
 			value := provided[name]
 			if strings.TrimSpace(value) == "" {
 				label := item.call.Title
@@ -439,12 +449,25 @@ func (r *Runtime) execute(runID string, model Model, scopes []Scope, approval *a
 				}
 				step.Preview = preview
 				run.Steps = append(run.Steps, step)
-				secrets := SecretPlaceholders(args)
+				var available map[string]string
+				if tool.ReuseSecrets != nil {
+					available = tool.ReuseSecrets(execCtx, args)
+				}
+				var secrets, reused []string
+				reusable := map[string]string{}
+				for _, name := range SecretPlaceholders(args) {
+					if value, ok := available[name]; ok && strings.TrimSpace(value) != "" && !strings.ContainsRune(value, 0) {
+						reusable[name] = value
+						reused = append(reused, name)
+						continue
+					}
+					secrets = append(secrets, name)
+				}
 				pendingCalls = append(pendingCalls, PendingCall{
 					ID: call.ID, Name: tool.Name, Title: tool.Title, Description: tool.Description,
-					Risk: tool.Risk, Arguments: step.Arguments, Preview: decodePreview(preview), Secrets: secrets,
+					Risk: tool.Risk, Arguments: step.Arguments, Preview: decodePreview(preview), Secrets: secrets, ReusedSecrets: reused,
 				})
-				rawItems = append(rawItems, rawPending{call: PendingCall{ID: call.ID, Name: tool.Name, Title: tool.Title}, args: args})
+				rawItems = append(rawItems, rawPending{call: PendingCall{ID: call.ID, Name: tool.Name, Title: tool.Title}, args: args, reusable: reusable})
 				continue
 			}
 			result, execErr := r.registry.Execute(execCtx, tool.Name, args)

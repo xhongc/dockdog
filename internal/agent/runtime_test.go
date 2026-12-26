@@ -565,3 +565,69 @@ func TestRuntimeRejectedCallDoesNotRequireSecrets(t *testing.T) {
 		t.Fatalf("rejected call outcome = executed:%v run:%+v", executed, finished)
 	}
 }
+
+func TestRuntimeReusesKnownSecretsWithoutAsking(t *testing.T) {
+	const keptPlaceholder = "DOCKDOG_SECRET_DB_PASSWORD"
+	const keptSecret = "existing-db-secret-77"
+	const newPlaceholder = "DOCKDOG_SECRET_DB_PASSWORD_NEW"
+	const newSecret = "rotated-db-secret-88"
+	model := &fakeModel{responses: []ChatResponse{
+		toolCallResponse("call-update", "deploy_stub", `{"environment":"DB_PASSWORD=DOCKDOG_SECRET_DB_PASSWORD\nDB_PASSWORD_NEW=DOCKDOG_SECRET_DB_PASSWORD_NEW"}`),
+		finalResponse("更新完成。"),
+	}}
+	var got map[string]string
+	runtime, store := newTestRuntime(t, model, func(registry *Registry) {
+		registry.MustRegister(Tool{
+			Name: "deploy_stub", Title: "更新项目", Description: "updates", Risk: RiskHigh, Scope: ScopeDeploy,
+			Parameters: Object(map[string]any{"environment": StringProp("environment")}, "environment"),
+			ReuseSecrets: func(_ context.Context, _ json.RawMessage) map[string]string {
+				// DOCKDOG_SECRET_UNUSED is not in the arguments and must be ignored.
+				return map[string]string{keptPlaceholder: keptSecret, "DOCKDOG_SECRET_UNUSED": "unused"}
+			},
+			Handler: func(_ context.Context, raw json.RawMessage) (any, error) {
+				got = map[string]string{}
+				_ = json.Unmarshal(raw, &got)
+				return map[string]any{"ok": true}, nil
+			},
+		})
+	})
+	run, err := runtime.Start(Input{Message: "更新项目", Scopes: AllScopes()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting := waitForRun(t, runtime, run.ID, func(item *Run) bool { return item.Status == StatusAwaitingApproval })
+	if len(waiting.Pending) != 1 {
+		t.Fatalf("pending calls = %+v", waiting.Pending)
+	}
+	call := waiting.Pending[0]
+	if !slices.Equal(call.Secrets, []string{newPlaceholder}) || !slices.Equal(call.ReusedSecrets, []string{keptPlaceholder}) {
+		t.Fatalf("pending call secrets = %v, reused = %v", call.Secrets, call.ReusedSecrets)
+	}
+	if data, _ := json.Marshal(waiting); strings.Contains(string(data), keptSecret) {
+		t.Fatalf("pending run leaked the reused secret: %s", data)
+	}
+
+	// Only the new secret has to be supplied; the reused value is filled in memory.
+	if _, err := runtime.Approve(run.ID, map[string]bool{"call-update": true}, map[string]map[string]string{"call-update": {newPlaceholder: newSecret}}); err != nil {
+		t.Fatalf("approval with only the new secret failed: %v", err)
+	}
+	finished := waitForRun(t, runtime, run.ID, func(item *Run) bool { return IsTerminal(item.Status) })
+	if finished.Status != StatusCompleted || finished.Reply != "更新完成。" {
+		t.Fatalf("approved run failed: %+v", finished)
+	}
+	if got["environment"] != "DB_PASSWORD="+keptSecret+"\nDB_PASSWORD_NEW="+newSecret {
+		t.Fatalf("handler did not receive reused and new secrets: %+v", got)
+	}
+	persisted, err := store.Get(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := json.Marshal(persisted); strings.Contains(string(data), keptSecret) || strings.Contains(string(data), newSecret) {
+		t.Fatalf("persisted run leaked a secret value: %s", data)
+	}
+	model.mu.Lock()
+	defer model.mu.Unlock()
+	if sent, _ := json.Marshal(model.requests); strings.Contains(string(sent), keptSecret) || strings.Contains(string(sent), newSecret) {
+		t.Fatalf("secret value was sent to the model: %s", sent)
+	}
+}

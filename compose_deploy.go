@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // beginComposeDeployment validates a Compose request, creates a deployment job
@@ -118,4 +121,69 @@ func beginComposeDeployment(req composeRequest) (int, map[string]any) {
 		}
 	}()
 	return http.StatusAccepted, map[string]any{"id": item.ID, "jobId": item.ID, "project": name, "status": item.Status}
+}
+
+// removeComposeProject stops and removes every container of a managed Compose
+// project (docker compose down --remove-orphans), then deletes the project's
+// saved configuration and the files Dockdog wrote for it. Host bind-mount
+// directories are never touched; named and anonymous volumes declared in the
+// Compose file are only removed when removeVolumes is true.
+func removeComposeProject(name string, removeVolumes bool) error {
+	if !validProjectName(name) {
+		return fmt.Errorf("项目名称无效")
+	}
+	yaml, err := projectYAML(name)
+	if err != nil {
+		return err
+	}
+	environment, override, err := projectComposeConfig(name)
+	if err != nil {
+		return err
+	}
+	unlock := lockComposeProject(name)
+	defer unlock()
+	dir, err := ensureComposeProjectDir(name)
+	if err != nil {
+		return err
+	}
+	file := filepath.Join(dir, "compose.yml")
+	overrideFile := filepath.Join(dir, "compose.override.yml")
+	if err := writeOptionalProjectFile(filepath.Join(dir, ".env"), environment); err != nil {
+		return err
+	}
+	if err := writeOptionalProjectFile(overrideFile, override); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(file, []byte(yaml), 0600); err != nil {
+		return err
+	}
+	args := []string{"compose", "-p", name, "--project-directory", dir, "-f", file}
+	if override != "" {
+		args = append(args, "-f", overrideFile)
+	}
+	args = append(args, "down", "--remove-orphans")
+	if removeVolumes {
+		args = append(args, "-v")
+	}
+	if _, err := dockerWithTimeout(180*time.Second, args...); err != nil {
+		return fmt.Errorf("停止并移除项目 %s 的容器失败: %w", name, err)
+	}
+	projectMu.Lock()
+	db, dbErr := database()
+	if dbErr == nil {
+		_, dbErr = db.Exec(`DELETE FROM projects WHERE name=?`, name)
+	}
+	projectMu.Unlock()
+	if dbErr != nil {
+		return fmt.Errorf("容器已移除，但删除项目记录失败: %w", dbErr)
+	}
+	// Remove only the files Dockdog wrote: the project directory may also hold
+	// data from relative bind mounts, which must stay untouched.
+	for _, path := range []string{file, overrideFile, filepath.Join(dir, ".env")} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("项目已卸载，但清理配置文件失败: %w", err)
+		}
+	}
+	_ = os.Remove(dir) // only removes the directory when nothing else is in it
+	return nil
 }

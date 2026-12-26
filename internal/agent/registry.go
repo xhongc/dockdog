@@ -55,6 +55,12 @@ type Tool struct {
 	Parameters  map[string]any `json:"parameters"`
 	Handler     Handler        `json:"-"`
 	Inspect     Inspector      `json:"-"`
+	// ReuseSecrets optionally supplies values for some DOCKDOG_SECRET_*
+	// placeholders from state the tool already owns (for example the saved
+	// .env of the project being updated). The runtime keeps these values in
+	// process memory only: it does not ask the user for them, does not add them
+	// to the pending call's Secrets list, and never persists or echoes them.
+	ReuseSecrets func(ctx context.Context, args json.RawMessage) map[string]string `json:"-"`
 }
 
 // Definition is the machine-readable description returned by the manifest.

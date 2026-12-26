@@ -26,7 +26,7 @@
 - 管理端口占用与预约，辅助发现 Compose 部署冲突
 - 异步镜像拉取、容器日志和容器内终端
 - 定时镜像更新、容器重启、Docker 数据卷备份和目录备份
-- Agent Native 控制面：14 个受控工具覆盖状态查询、容器与项目操作、Compose 预检和部署
+- Agent Native 控制面：15 个受控工具覆盖状态查询、容器与项目操作、Compose 预检、部署与卸载
 - 模型通过 OpenAI 兼容 function calling 编排工具，高风险写操作必须经人工审批，参数自动脱敏并记录运行审计
 - 开放 `/api/agent/*` 接口，支持浏览器会话、`DOCKDOG_AGENT_TOKEN`（发现与调用能力，不能审批）或 `DOCKDOG_AGENT_APPROVAL_TOKEN`（仅查看与审批）Bearer Token，供外部 Agent 直接发现和调用能力
 - 默认首页为 Agent 工作台，同时保留应用导航与全部传统管理页面
@@ -191,6 +191,8 @@ Dockdog 现在首先是一个可被模型和外部 Agent 驱动的 NAS Docker �
 - 危险 Compose 配置硬拦截：Agent 的 `preflight_compose` 与 `deploy_project` 在服务端预检时解析归一化后的配置（覆盖 override、锚点和短语法），检查 `privileged`、`network_mode` / `pid` / `ipc` / `uts` / `userns_mode` / `cgroup` 使用 `host`、危险 `cap_add`（`ALL`、`SYS_ADMIN`、`SYS_MODULE`、`SYS_PTRACE`、`SYS_RAWIO`、`DAC_READ_SEARCH`）、`security_opt` 含 `unconfined` 或 `label:disable`、`devices` 设备映射，以及挂载 `docker.sock` / `podman.sock` / `containerd.sock`。命中时 `preflight_compose` 返回 `safetyIssues`，`deploy_project` 直接返回错误供模型修正（`beginComposeDeployment` 返回 `422` 与 `safetyIssues`），不会进入审批或部署。手动在 Compose 编辑器部署不受限制：`/api/compose` 不强制拦截，`/api/compose/preflight` 只返回 `safetyIssues`，部署前以确认提示告知。
 - 工具参数在写入运行记录、步骤和消息前统一脱敏：`password`、`apiKey`、`token` 等键的值，以及 `.env` 和 Compose 中的密码类变量，都会替换为 `[已隐藏]`；唯一的例外是 `DOCKDOG_SECRET_<大写名称>` 占位符，它会原样保留，用于告诉审批卡片需要收集哪些密钥。
 - 待审批调用的原始参数只存在于 `Runtime` 内存中；`agent_runs`、步骤和消息里只有脱敏后的参数。审批时用户在浏览器中填写的密钥值同样只在进程内存中用于本次执行：不写入数据库、不进入消息和步骤、不发送给模型，执行结束后即丢弃。
+- 更新已有项目时沿用密钥：仅当 `deploy_project` 的 `replace` 为 `true`、新 `.env` 中某行为 `KEY=DOCKDOG_SECRET_<KEY>`（占位符名与变量名的大写形式一致，例如 `DB_PASSWORD=DOCKDOG_SECRET_DB_PASSWORD`），且该项目已保存的 `.env` 中同名变量有真实值时，服务端才会沿用旧值。沿用的值不列出、不落库、不发送给模型，只在审批通过后于进程内存中替换；待审批调用只在 `reusedSecrets` 中列出占位符名称（不含值），审批卡片显示“将沿用项目当前保存的密钥”。更换密钥值或新增密钥时，模型需使用不同的占位符名（如 `DB_PASSWORD=DOCKDOG_SECRET_DB_PASSWORD_NEW`），仍由用户在审批卡片填写。
+- 卸载项目：`remove_project` 先执行 `docker compose down --remove-orphans`，成功后删除 Dockdog 中保存的项目配置，以及 Dockdog 写入的 `compose.yml`、`compose.override.yml` 和 `.env`；宿主机目录挂载和相对路径挂载的数据不会删除，目录中还有其他文件时保留目录。`removeVolumes` 默认 `false`，此时 Compose 声明的命名卷和容器匿名卷都保留；设为 `true` 时追加 `-v` 删除这些卷，卷内数据不可恢复。
 - 进程重启后旧的待审批请求失效（`Approve` 返回 `409` 且带 `"expired": true`）；启动时 `FailInterrupted` 会把未结束的运行标记为 `failed`，不会留下永远“执行中”的记录。
 - 模型只能使用调用方 `scope` 内的工具：`read`（查询与预检）、`operate`（容器与项目操作）、`deploy`（部署项目）。浏览器登录会话拥有全部 scope，发给模型的工具列表同样按 scope 过滤。
 - 每次工具调用通过 `OnInvoke` 钩子写入现有审计日志（`agent.tool.completed` / `agent.tool.error`）。
@@ -205,21 +207,22 @@ Dockdog 现在首先是一个可被模型和外部 Agent 驱动的 NAS Docker �
 | `get_container_details` | 查看单个容器详情 | 低 | read |
 | `get_container_logs` | 读取容器日志（截断） | 低 | read |
 | `list_projects` | 列出已管理的 Compose 项目 | 低 | read |
-| `get_project` | 查看项目配置与状态 | 低 | read |
+| `get_project` | 查看项目配置与状态；敏感值以 `[已隐藏]` 返回，修改项目前据此保留不需要改动的部分 | 低 | read |
 | `list_resources` | 列出镜像、数据卷、网络 | 低 | read |
 | `list_ports` | 查看端口占用与预约 | 低 | read |
 | `list_automation` | 列出自动化任务与备份计划 | 低 | read |
 | `get_job` | 查询后台任务进度；已完成的部署任务附带访问地址 | 低 | read |
 | `preflight_compose` | 校验 Compose、`.env`、override、端口与挂载，并返回 Agent 不允许部署的高风险设置 `safetyIssues`；不修改系统 | 低 | read |
-| `deploy_project` | 启动 Compose 部署任务并等待完成（默认 180 秒），返回部署状态和访问地址 `accessUrls`；含危险设置时直接拒绝（错误中含 `safetyIssues`）；可替换已有项目 | 高（需审批） | deploy |
+| `deploy_project` | 启动 Compose 部署任务并等待完成（默认 180 秒），返回部署状态和访问地址 `accessUrls`；含危险设置时直接拒绝（错误中含 `safetyIssues`）；可替换已有项目，不需修改的密钥按占位符自动沿用 | 高（需审批） | deploy |
 | `manage_project` | 启动、停止、重启、更新、回滚项目 | 高（需审批） | operate |
+| `remove_project` | 停止并删除项目的全部容器，删除 Dockdog 中保存的项目配置；`removeVolumes` 为 `true` 时同时删除声明的命名卷和匿名卷 | 高（需审批） | operate |
 | `manage_container` | 启动、停止、重启、暂停、继续、强制终止、删除容器 | 高（需审批） | operate |
 
 完整的参数 JSON Schema 以运行中实例为准：`GET /api/agent/manifest` 或 `GET /api/agent/tools`。
 
 ### Agent 工作台
 
-首页默认打开 Agent 工作台：左侧是与 Agent 的对话（工具步骤时间线、可展开的脱敏参数、影响预览与结果、审批卡片），右侧是能力目录、外部 Agent 接入说明和历史会话。审批卡片会为调用参数中的每个 `DOCKDOG_SECRET_*` 占位符渲染密码输入框，值只保存在浏览器组件状态里并随审批提交。模型未配置时会显示引导，可直接跳到“设置 → Agent 模型”。
+首页默认打开 Agent 工作台：左侧是与 Agent 的对话（工具步骤时间线、可展开的脱敏参数、影响预览与结果、审批卡片），右侧是能力目录、外部 Agent 接入说明和历史会话。审批卡片会为调用参数中每个仍需填写的 `DOCKDOG_SECRET_*` 占位符渲染密码输入框，值只保存在浏览器组件状态里并随审批提交；更新已有项目时，可从项目已保存配置沿用的占位符显示在“将沿用项目当前保存的密钥”列表中，不显示明文、无需重新填写。模型未配置时会显示引导，可直接跳到“设置 → Agent 模型”。
 
 模型名称和地址来自设置页或环境变量 `DOCKDOG_AI_MODEL`、`DOCKDOG_AI_BASE_URL`，API Key 只通过服务端环境变量 `DOCKDOG_AI_API_KEY` 提供。旧的“Agent 部署”表单对话已不再是默认入口。
 

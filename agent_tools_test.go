@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -166,5 +167,78 @@ func TestNormalizedSafetyIssues(t *testing.T) {
 	}
 	if len(issues) != 0 {
 		t.Fatalf("safe config reported issues: %v", issues)
+	}
+}
+
+func TestEnvTextValuesAndUnquote(t *testing.T) {
+	values := envTextValues("# comment\nexport DB_PASSWORD=first\nDB_PASSWORD=second\nREDIS_PASSWORD=\"quoted value\"\nEMPTY=\nTZ=Asia/Shanghai\r\nnot a pair\n")
+	if values["DB_PASSWORD"] != "second" || values["TZ"] != "Asia/Shanghai" || values["EMPTY"] != "" {
+		t.Fatalf("env values = %v", values)
+	}
+	if got := unquoteEnvValue(values["REDIS_PASSWORD"]); got != "quoted value" {
+		t.Fatalf("unquote = %q", got)
+	}
+	if got := unquoteEnvValue("plain"); got != "plain" {
+		t.Fatalf("unquote plain = %q", got)
+	}
+}
+
+func TestReuseDeploySecrets(t *testing.T) {
+	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
+	if err := saveProject("immich", "services:\n  db:\n    environment:\n      POSTGRES_PASSWORD: ${DB_PASSWORD}\n", "DB_PASSWORD=old-db-secret\nREDIS_PASSWORD=\"old-redis-secret\"\nTZ=Asia/Shanghai\n"); err != nil {
+		t.Fatal(err)
+	}
+	args := func(payload map[string]any) json.RawMessage {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+
+	reused := reuseDeploySecrets(context.Background(), args(map[string]any{
+		"name": "immich", "replace": true,
+		"yaml":        "services:\n  db:\n    environment:\n      POSTGRES_PASSWORD: ${DB_PASSWORD}\n      REDIS_PASSWORD: ${REDIS_PASSWORD}\n",
+		"environment": "DB_PASSWORD=DOCKDOG_SECRET_DB_PASSWORD\nREDIS_PASSWORD=\"DOCKDOG_SECRET_REDIS_PASSWORD\"\nNEW_KEY=DOCKDOG_SECRET_NEW_KEY\nTZ=UTC",
+	}))
+	if len(reused) != 2 || reused["DOCKDOG_SECRET_DB_PASSWORD"] != "old-db-secret" || reused["DOCKDOG_SECRET_REDIS_PASSWORD"] != "old-redis-secret" {
+		t.Fatalf("reused secrets = %v", reused)
+	}
+
+	// A rotated value uses a different placeholder name and must be asked from the user.
+	rotated := reuseDeploySecrets(context.Background(), args(map[string]any{
+		"name": "immich", "replace": true, "yaml": "services: {}",
+		"environment": "DB_PASSWORD=DOCKDOG_SECRET_DB_PASSWORD_NEW\nTZ=UTC",
+	}))
+	if len(rotated) != 0 {
+		t.Fatalf("rotated placeholder was reused: %v", rotated)
+	}
+
+	// Without replace, when the project does not exist, or when the placeholder
+	// only appears in the Compose YAML, nothing is reused.
+	for label, payload := range map[string]map[string]any{
+		"no replace": {"name": "immich", "yaml": "services: {}", "environment": "DB_PASSWORD=DOCKDOG_SECRET_DB_PASSWORD"},
+		"missing":    {"name": "ghost", "replace": true, "yaml": "services: {}", "environment": "DB_PASSWORD=DOCKDOG_SECRET_DB_PASSWORD"},
+		"yaml only":  {"name": "immich", "replace": true, "yaml": "services:\n  db:\n    environment:\n      DB_PASSWORD: DOCKDOG_SECRET_DB_PASSWORD\n"},
+	} {
+		if got := reuseDeploySecrets(context.Background(), args(payload)); len(got) != 0 {
+			t.Errorf("%s: reused = %v, want none", label, got)
+		}
+	}
+}
+
+func TestRemoveComposeProjectValidatesName(t *testing.T) {
+	if err := removeComposeProject("../etc", false); err == nil || !strings.Contains(err.Error(), "项目名称无效") {
+		t.Fatalf("invalid name error = %v", err)
+	}
+	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
+	if err := removeComposeProject("ghost", false); err == nil || !strings.Contains(err.Error(), "项目不存在") {
+		t.Fatalf("missing project error = %v", err)
+	}
+	if impact := projectRemoveImpact("immich", false); !strings.Contains(impact, "保留") || strings.Contains(impact, "不可恢复") {
+		t.Fatalf("keep-volumes impact = %q", impact)
+	}
+	if impact := projectRemoveImpact("immich", true); !strings.Contains(impact, "不可恢复") {
+		t.Fatalf("remove-volumes impact = %q", impact)
 	}
 }

@@ -216,7 +216,7 @@ func agentTools() []agentlib.Tool {
 		},
 		{
 			Name: "get_project", Title: "查看 Compose 项目",
-			Description: "读取已管理项目的 Compose、.env 和 override 配置。密码、Token 等敏感值会以 [已隐藏] 返回，不能把脱敏结果直接写回部署。",
+			Description: "读取已管理项目的 Compose、.env 和 override 配置。密码、Token 等敏感值会以 [已隐藏] 返回。修改项目时：不需要改动的变量保留并把值写成「变量名=DOCKDOG_SECRET_<变量名>」占位符（服务端会自动沿用已保存的值，用户无需重填）；需要设置新值的变量使用不同的占位符名（如 DOCKDOG_SECRET_<变量名>_NEW）让用户在审批卡片填写。不要把 [已隐藏] 直接写回部署。",
 			Risk:        agentlib.RiskLow, Scope: agentlib.ScopeRead,
 			Parameters: agentlib.Object(map[string]any{
 				"name": agentlib.BoundedStringProp("项目名称", 1, 63),
@@ -368,7 +368,7 @@ func agentTools() []agentlib.Tool {
 		},
 		{
 			Name: "deploy_project", Title: "部署 Compose 项目",
-			Description: "启动一个新的 Compose 部署任务并等待其完成（默认最多 180 秒）：成功时返回部署状态和访问地址 accessUrls，失败时返回失败原因和日志末尾；若仍在进行会返回 pending:true 与 jobId，可稍后用 get_job 查询。若项目已存在，需要把 replace 设为 true。服务端会直接拒绝 privileged、host 网络/命名空间、危险 cap_add（如 ALL、SYS_ADMIN、SYS_PTRACE）、关闭安全隔离的 security_opt、设备映射和挂载容器运行时套接字等高风险配置（返回 error 和 safetyIssues），遇到这类需求请告知用户改用 Compose 编辑器手动部署。此操作会暂停并等待用户审批。不要提交真实密码，在需要密码或密钥的位置写 DOCKDOG_SECRET_<大写名称> 占位符，用户在审批卡片中填写，你永远看不到真实值。",
+			Description: "启动一个新的 Compose 部署任务并等待其完成（默认最多 180 秒）：成功时返回部署状态和访问地址 accessUrls，失败时返回失败原因和日志末尾；若仍在进行会返回 pending:true 与 jobId，可稍后用 get_job 查询。若项目已存在，需要把 replace 设为 true。服务端会直接拒绝 privileged、host 网络/命名空间、危险 cap_add（如 ALL、SYS_ADMIN、SYS_PTRACE）、关闭安全隔离的 security_opt、设备映射和挂载容器运行时套接字等高风险配置（返回 error 和 safetyIssues），遇到这类需求请告知用户改用 Compose 编辑器手动部署。此操作会暂停并等待用户审批。不要提交真实密码，在需要密码或密钥的位置写 DOCKDOG_SECRET_<大写名称> 占位符，用户在审批卡片中填写，你永远看不到真实值。更新已有项目（replace 为 true）时，如果某个已有变量不需要改值，在 .env 中写「变量名=DOCKDOG_SECRET_<变量名>」，服务端会自动沿用该项目当前保存的值，用户无需重新填写；要更换或新增密钥时使用不同的占位符名（例如 DOCKDOG_SECRET_<变量名>_NEW）。",
 			Risk:        agentlib.RiskHigh, Scope: agentlib.ScopeDeploy,
 			Parameters: agentlib.Object(map[string]any{
 				"name":        agentlib.BoundedStringProp("项目名称，小写字母、数字、连字符或下划线", 1, 63),
@@ -377,6 +377,7 @@ func agentTools() []agentlib.Tool {
 				"override":    agentlib.BoundedStringProp("可选 compose.override.yml 内容", 0, 500000),
 				"replace":     agentlib.BoolProp("项目已存在时是否替换"),
 			}, "name", "yaml"),
+			ReuseSecrets: reuseDeploySecrets,
 			Inspect: func(ctx context.Context, raw json.RawMessage) (any, error) {
 				request, err := composeRequestFromArgs(raw)
 				if err != nil {
@@ -479,6 +480,48 @@ func agentTools() []agentlib.Tool {
 			},
 		},
 		{
+			Name: "remove_project", Title: "卸载 Compose 项目",
+			Description: "停止并删除一个已管理项目的全部容器（docker compose down --remove-orphans），并删除 Dockdog 中保存的项目配置；宿主机目录挂载永远保留。removeVolumes 为 true 时同时删除 Compose 配置声明的命名卷和容器匿名卷（卷内数据不可恢复）；默认 false，只删除容器和项目配置、保留所有卷。此操作会暂停并等待用户审批；审批前请在预览里向用户说明会影响哪些容器和数据卷。",
+			Risk:        agentlib.RiskHigh, Scope: agentlib.ScopeOperate,
+			Parameters: agentlib.Object(map[string]any{
+				"name":          agentlib.BoundedStringProp("项目名称", 1, 63),
+				"removeVolumes": agentlib.BoolProp("是否同时删除 Compose 声明的命名卷和匿名卷（数据不可恢复）；默认 false，只删除容器和项目配置"),
+			}, "name"),
+			Inspect: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				args, _ := argMap(raw)
+				name, removeVolumes := argString(args, "name"), argBool(args, "removeVolumes")
+				yaml, err := projectYAML(name)
+				if err != nil {
+					return nil, err
+				}
+				preview := map[string]any{"name": name, "removeVolumes": removeVolumes, "impact": projectRemoveImpact(name, removeVolumes)}
+				if environment, override, configErr := projectComposeConfig(name); configErr == nil {
+					if normalized, normErr := normalizeComposeYAML(name, yaml, environment, override); normErr == nil {
+						var config struct {
+							Volumes map[string]json.RawMessage `json:"volumes"`
+						}
+						if json.Unmarshal(normalized, &config) == nil && len(config.Volumes) > 0 {
+							volumes := make([]string, 0, len(config.Volumes))
+							for volume := range config.Volumes {
+								volumes = append(volumes, volume)
+							}
+							slices.Sort(volumes)
+							preview["declaredVolumes"] = volumes
+						}
+					}
+				}
+				return preview, nil
+			},
+			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				args, _ := argMap(raw)
+				name, removeVolumes := argString(args, "name"), argBool(args, "removeVolumes")
+				if err := removeComposeProject(name, removeVolumes); err != nil {
+					return nil, err
+				}
+				return map[string]any{"ok": true, "name": name, "removed": true, "removeVolumes": removeVolumes}, nil
+			},
+		},
+		{
 			Name: "manage_container", Title: "操作容器",
 			Description: "启动、停止、重启、暂停、继续、强制终止或删除容器。删除容器不会删除挂载目录或数据卷。此操作会暂停并等待用户审批。",
 			Risk:        agentlib.RiskHigh, Scope: agentlib.ScopeOperate,
@@ -536,6 +579,109 @@ func composeRequestFromArgs(raw json.RawMessage) (composeRequest, error) {
 		return composeRequest{}, fmt.Errorf("Compose YAML 不能为空")
 	}
 	return request, nil
+}
+
+var envKeyPattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+
+// envTextValues parses simple KEY=VALUE lines from dotenv text, accepting an
+// optional "export " prefix. Later lines win, like Docker Compose's .env.
+func envTextValues(text string) map[string]string {
+	values := map[string]string{}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		key, value, found := strings.Cut(line, "=")
+		key = strings.TrimSpace(key)
+		if !found || key == "" {
+			continue
+		}
+		values[key] = strings.TrimSpace(value)
+	}
+	return values
+}
+
+func unquoteEnvValue(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) >= 2 && (value[0] == '"' && value[len(value)-1] == '"' || value[0] == '\'' && value[len(value)-1] == '\'') {
+		return value[1 : len(value)-1]
+	}
+	return value
+}
+
+// reuseDeploySecrets finds DOCKDOG_SECRET_* placeholders whose value is already
+// stored for the project being replaced, so updating a project does not ask the
+// user to re-enter unchanged credentials. A placeholder is reused only when the
+// new .env assigns it to KEY with the placeholder named after that key
+// (KEY=DOCKDOG_SECRET_<KEY>) and the saved .env of the same project defines KEY
+// with a real value. Any other placeholder (KEY=DOCKDOG_SECRET_<KEY>_NEW, a new
+// key, or a project that is not being replaced) still needs a value from the
+// user at approval time. Returned values stay in runtime memory only.
+func reuseDeploySecrets(_ context.Context, raw json.RawMessage) map[string]string {
+	args, err := argMap(raw)
+	if err != nil || !argBool(args, "replace") {
+		return nil
+	}
+	name := argString(args, "name")
+	if !validProjectName(name) {
+		return nil
+	}
+	exists, err := managedProjectExists(name)
+	if err != nil || !exists {
+		return nil
+	}
+	existingEnv, _, err := projectComposeConfig(name)
+	if err != nil || strings.TrimSpace(existingEnv) == "" {
+		return nil
+	}
+	placeholders := agentlib.SecretPlaceholders(raw)
+	if len(placeholders) == 0 {
+		return nil
+	}
+	saved := envTextValues(existingEnv)
+	candidates := map[string]map[string]bool{}
+	for key, value := range envTextValues(argRawString(args, "environment")) {
+		normalizedKey := strings.ToUpper(strings.TrimSpace(key))
+		if !envKeyPattern.MatchString(normalizedKey) {
+			continue
+		}
+		placeholder := "DOCKDOG_SECRET_" + normalizedKey
+		if !agentlib.ValidSecretName(placeholder) || unquoteEnvValue(value) != placeholder || !slices.Contains(placeholders, placeholder) {
+			continue
+		}
+		oldRaw, found := saved[key]
+		if !found {
+			oldRaw = saved[normalizedKey]
+		}
+		oldValue := unquoteEnvValue(oldRaw)
+		if oldValue == "" || oldValue == "[已隐藏]" || strings.Contains(oldValue, "DOCKDOG_SECRET_") || strings.ContainsAny(oldValue, "\x00\r\n") {
+			continue
+		}
+		if candidates[placeholder] == nil {
+			candidates[placeholder] = map[string]bool{}
+		}
+		candidates[placeholder][oldValue] = true
+	}
+	result := map[string]string{}
+	for placeholder, values := range candidates {
+		if len(values) != 1 {
+			continue
+		}
+		for value := range values {
+			result[placeholder] = value
+		}
+	}
+	return result
+}
+
+func projectRemoveImpact(name string, removeVolumes bool) string {
+	impact := fmt.Sprintf("停止并删除项目 %s 的全部容器，并删除 Dockdog 中保存的项目配置；宿主机目录挂载不会被删除", name)
+	if removeVolumes {
+		return impact + "；同时删除 Compose 配置中声明的命名卷和容器匿名卷，卷内数据不可恢复"
+	}
+	return impact + "；Compose 声明的命名卷和容器匿名卷会保留"
 }
 
 func projectActionImpact(name, action string) string {

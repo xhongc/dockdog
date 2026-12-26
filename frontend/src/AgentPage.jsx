@@ -123,6 +123,10 @@ function ApprovalCard({ run, busy, onDecide }) {
           <input type="password" value={secrets[call.id]?.[name] || ''} onChange={event => setSecret(call.id, name, event.target.value)} autoComplete="new-password" spellCheck={false} placeholder={decisions[call.id] === false ? '已拒绝，无需填写' : '输入密钥值，随审批一起提交'} disabled={busy || decisions[call.id] === false} aria-label={`${secretLabel(name)} 的值`}/>
         </label>)}
       </div>}
+      {!!call.reusedSecrets?.length && <div className="aw-call-block aw-reused-secrets">
+        <span>将沿用项目当前保存的密钥（不显示明文，也不发送给模型）</span>
+        <ul>{call.reusedSecrets.map(name => <li key={name}>{secretLabel(name)} <code>{name}</code></li>)}</ul>
+      </div>}
       <div className="aw-decision" role="group" aria-label={`审批 ${call.title || call.name}`}>
         <button type="button" className={`aw-vote approve ${decisions[call.id] === true ? 'selected' : ''}`} aria-pressed={decisions[call.id] === true} onClick={() => toggle(call.id, true)} disabled={busy}><Check size={14}/>批准执行</button>
         <button type="button" className={`aw-vote reject ${decisions[call.id] === false ? 'selected' : ''}`} aria-pressed={decisions[call.id] === false} onClick={() => toggle(call.id, false)} disabled={busy}><Ban size={14}/>拒绝</button>
