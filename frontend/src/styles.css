@@ -638,3 +638,124 @@ button { cursor: pointer; }
 :root :is(.nav-item.active, .launcher-group-nav button.active, .connection:not(.offline), .live-tag, .hero h1 em, .aw-main-head svg) {
   color: var(--theme-accent-ink);
 }
+
+.template-heading .search { max-width: 100%; min-width: 0; }
+.template-heading input { width: min(15rem, 100%); min-width: 0; }
+.template-card { min-width: 0; overflow-wrap: anywhere; }
+.template-actions { display: flex; gap: 8px; align-items: center; margin-top: auto; }
+.template-more { margin-top: 16px; }
+.template-source { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 0 0 16px; font-size: 12px; overflow-wrap: anywhere; }
+.template-source a { display: inline-flex; align-items: center; gap: 4px; color: var(--theme-accent-ink); }
+
+body:has(.agent-dock:not(.is-docked)) :is(.content, .launcher-body) {
+  padding-bottom: calc(88px + env(safe-area-inset-bottom));
+}
+
+.agent-dock {
+  --agent-surface: #222;
+  --agent-composer: rgb(32 32 32 / .96);
+  position: fixed;
+  z-index: 9;
+  left: 50%;
+  bottom: calc(14px + max(env(safe-area-inset-bottom), var(--agent-keyboard, 0px)));
+  transform: translateX(-50%);
+  width: min(36rem, calc(100% - 24px));
+  border-radius: 12px;
+  background: var(--agent-composer);
+  box-shadow: 0 8px 32px rgb(0 0 0 / .29);
+}
+[data-theme="light"] .agent-dock {
+  --agent-surface: #fff;
+  --agent-composer: rgb(249 249 246 / .97);
+  box-shadow: 0 8px 32px rgb(0 0 0 / .15);
+}
+.agent-dock.is-expanded { width: min(46rem, calc(100% - 24px)); }
+.agent-dock.is-docked {
+  left: auto;
+  right: env(safe-area-inset-right);
+  width: auto;
+  transform: none;
+  border-radius: 8px 0 0 8px;
+}
+.agent-edge {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  min-height: 44px;
+  border-radius: inherit;
+}
+.agent-edge.needs-approval { background: var(--brand-lime); color: #202413; }
+.agent-dock-hide {
+  position: absolute;
+  top: -12px;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--agent-surface);
+}
+@media (hover: hover) and (pointer: fine) {
+  .agent-dock-hide { opacity: 0; }
+  .agent-dock-hide:is(:hover, :focus-visible) { opacity: 1; }
+}
+.agent-dock-panel {
+  display: flex;
+  flex-direction: column;
+  height: min(32rem, max(6rem, calc(var(--agent-viewport, 100dvh) - 128px)));
+  overflow: hidden;
+  border-radius: 12px 12px 0 0;
+  background: var(--agent-surface);
+}
+.agent-dock-panel[hidden], .agent-dock .aw-thread[hidden], .agent-dock .aw-composer[hidden] { display: none; }
+.agent-dock .aw-thread { overscroll-behavior: contain; }
+.agent-dock :is(.aw-main-head, .aw-composer) { border-color: transparent; }
+.agent-dock .aw-main-head { flex-shrink: 0; padding: 9px 12px; }
+.agent-dock .aw-main-head > .agent-dock-actions { gap: 4px; }
+.agent-dock .aw-banner { margin: 4px 10px; }
+.agent-dock .aw-side {
+  position: static;
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.agent-dock .aw-tab-body { max-height: none; }
+.agent-dock .aw-composer {
+  align-items: center;
+  padding: 8px;
+  border-radius: 0 0 12px 12px;
+  background: transparent;
+}
+.agent-dock .aw-composer textarea { min-width: 0; resize: none; font-size: 16px; }
+.agent-dock .aw-composer :is(.icon-button, .primary-button) { min-width: 44px; min-height: 44px; }
+.agent-dock-approval {
+  flex: 1;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 8px;
+  background: var(--brand-lime);
+  color: #202413;
+  font-size: 13px;
+  font-weight: 650;
+}
+.agent-dock .aw-composer textarea:read-only { cursor: wait; }
+.agent-dock :is(button, a, textarea, input, summary):focus-visible {
+  outline: 2px solid var(--theme-accent-ink);
+  outline-offset: 1px;
+}
+.brand-logo {
+  flex-shrink: 0;
+  padding: 3px;
+  object-fit: contain;
+}
+@media (max-width: 600px) {
+  .agent-dock { bottom: calc(8px + max(env(safe-area-inset-bottom), var(--agent-keyboard, 0px))); }
+  .agent-dock-panel { height: min(36rem, max(6rem, calc(var(--agent-viewport, 100dvh) - 104px))); }
+}

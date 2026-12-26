@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { AlertTriangle, ArrowUpRight, Ban, Check, Clock3, History, Loader2, MessageSquare, Plus, RefreshCw, Send, Settings2, ShieldAlert, ShieldCheck, Terminal, Wrench, X } from 'lucide-react'
+import { AlertTriangle, ArrowUpRight, Ban, Check, ChevronDown, Clock3, History, Loader2, MessageSquare, Plus, RefreshCw, Send, Settings2, ShieldAlert, ShieldCheck, Terminal, Wrench, X } from 'lucide-react'
 
 const sessionStorageKey = 'dockdog.agent.session'
 const messageMarkdownPlugins = [remarkGfm]
@@ -30,10 +30,22 @@ const stepStatus = {
 const isLive = status => status === 'queued' || status === 'running'
 const isBusy = status => isLive(status) || status === 'awaiting_approval'
 const examples = [
+  '帮我部署一个音乐刮削软件 music_tag_web',
   '检查 NAS 上运行中的容器和资源占用',
   '列出所有 Compose 项目及端口占用',
-  '预检一个使用 8080 端口的 Nginx 站点，并告诉我需要确认什么',
+  '帮我给 music_tag_web 设置每天自动更新',
 ]
+const composerExample = (() => {
+  const key = 'dockdog.agent.example'
+  try {
+    const previous = sessionStorage.getItem(key)
+    const next = previous === null ? 0 : (Number(previous) + 1) % examples.length
+    sessionStorage.setItem(key, String(next))
+    return examples[next] ?? examples[0]
+  } catch {
+    return examples[0]
+  }
+})()
 const pretty = value => {
   if (value === undefined || value === null || value === '') return ''
   if (typeof value === 'string') return value
@@ -192,7 +204,7 @@ function Capabilities({ manifest, tab, setTab, history, currentSessionId, onOpen
   </aside>
 }
 
-export default function AgentPage({ api, hidden, onOpenSettings }) {
+export default function AgentPage({ api, expanded, setExpanded, onOpenSettings }) {
   const [manifest, setManifest] = useState(null)
   const [manifestError, setManifestError] = useState('')
   const [sessionId, setSessionId] = useState(savedSessionId)
@@ -207,8 +219,28 @@ export default function AgentPage({ api, hidden, onOpenSettings }) {
   const [historyBusy, setHistoryBusy] = useState(false)
   const thread = useRef(null)
   const followReply = useRef(true)
-  const runsRef = useRef(runs)
-  runsRef.current = runs
+  const dock = useRef(null)
+  const toggle = useRef(null)
+  const composer = useRef(null)
+  const edge = useRef(null)
+  const [docked, setDocked] = useState(false)
+  const [showTools, setShowTools] = useState(false)
+
+  useEffect(() => {
+    const viewport = window.visualViewport
+    if (!viewport) return
+    const resize = () => {
+      dock.current?.style.setProperty('--agent-keyboard', `${Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)}px`)
+      dock.current?.style.setProperty('--agent-viewport', `${viewport.height}px`)
+    }
+    resize()
+    viewport.addEventListener('resize', resize)
+    viewport.addEventListener('scroll', resize)
+    return () => {
+      viewport.removeEventListener('resize', resize)
+      viewport.removeEventListener('scroll', resize)
+    }
+  }, [])
 
   const loadHistory = async () => {
     setHistoryBusy(true)
@@ -236,6 +268,7 @@ export default function AgentPage({ api, hidden, onOpenSettings }) {
       const live = [...list].reverse().find(run => isLive(run.status))
       setActiveRunId(live ? live.id : (list[list.length - 1]?.id || ''))
       setTab('history')
+      setShowTools(false)
     } catch (failure) { setError(failure.message) } finally { setHistoryBusy(false) }
   }
 
@@ -261,14 +294,18 @@ export default function AgentPage({ api, hidden, onOpenSettings }) {
   const sessionBusy = Boolean(busyRun) || sending
 
   useLayoutEffect(() => {
-    if (!hidden && followReply.current && thread.current) {
+    if (expanded && !docked && followReply.current && thread.current) {
       thread.current.scrollTop = thread.current.scrollHeight
     }
-  }, [runs, hidden])
+  }, [runs, expanded, showTools, docked])
+
+  useEffect(() => {
+    if (expanded) setDocked(false)
+  }, [expanded])
 
   const activeRunID = activeRun?.id
   useEffect(() => {
-    if (hidden || !activeRunID) return undefined
+    if (!activeRunID) return undefined
     let cancelled = false
     let timer
     const poll = async () => {
@@ -283,13 +320,15 @@ export default function AgentPage({ api, hidden, onOpenSettings }) {
     }
     timer = setTimeout(poll, 800)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [hidden, activeRunID])
+  }, [activeRunID])
 
   const replaceRun = run => setRuns(current => current.some(item => item.id === run.id) ? current.map(item => item.id === run.id ? run : item) : [...current, run])
 
   const send = async text => {
     const message = (text ?? input).trim()
     if (!message || sessionBusy) return
+    setExpanded(true)
+    setShowTools(false)
     setSending(true); setError('')
     try {
       const data = await api('/api/agent/runs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message, sessionId }) })
@@ -316,36 +355,55 @@ export default function AgentPage({ api, hidden, onOpenSettings }) {
     if (busyRun) return
     if (runs.length && !window.confirm('新建 Agent 对话？当前对话视图会清空，历史记录仍会保留。')) return
     setSessionId(''); storeSessionId(''); setRuns([]); setActiveRunId(''); setInput(''); setError('')
+    setShowTools(false)
+    followReply.current = true
+    composer.current?.focus()
   }
 
   const submitMessage = event => { event.preventDefault(); send() }
   const onComposerKey = event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send() } }
   const configured = manifest?.runtime?.configured
+  const awaitingApproval = busyRun?.status === 'awaiting_approval'
+  const openApproval = () => {
+    followReply.current = true
+    setShowTools(false)
+    setExpanded(true)
+    requestAnimationFrame(() => {
+      if (thread.current) thread.current.scrollTop = thread.current.scrollHeight
+    })
+  }
+  const collapse = () => {
+    setExpanded(false)
+    toggle.current?.focus()
+  }
 
-  return <div className="page aw-page" hidden={hidden}>
-    <section className="aw-head">
-      <div>
-        <p className="eyebrow">AGENT / WORKBENCH</p>
-        <h1>Agent 工作台</h1>
-        <p className="aw-sub">用自然语言检查与运维 NAS 上的 Docker。模型只通过受控工具执行，涉及变更的高风险操作会暂停并等待你的审批。</p>
+  return <section className={`agent-dock${expanded ? ' is-expanded' : ''}${docked ? ' is-docked' : ''}`} ref={dock} aria-label="Agent" onKeyDown={event => {
+    if (event.key === 'Escape' && !event.nativeEvent.isComposing && expanded) {
+      event.stopPropagation()
+      collapse()
+    }
+  }}>
+    {docked && <button ref={edge} type="button" className={`agent-edge${awaitingApproval ? ' needs-approval' : ''}`} aria-label={awaitingApproval ? 'Agent 有待审批任务' : '恢复 Agent 输入栏'} title={awaitingApproval ? '查看待审批任务' : '恢复 Agent 输入栏'} onClick={() => {
+      setDocked(false)
+      if (awaitingApproval) openApproval()
+      requestAnimationFrame(() => toggle.current?.focus())
+    }}>{awaitingApproval ? <ShieldAlert size={14}/> : <MessageSquare size={14}/>}</button>}
+    <div className="agent-dock-panel" id="agent-dock-panel" hidden={!expanded || docked}>
+    <header className="aw-main-head">
+      <div><strong>Agent</strong><span className={`aw-session-state ${busyRun ? 'is-busy' : ''}`}>{awaitingApproval ? '待审批' : busyRun ? '执行中' : sessionId ? '当前会话' : '新会话'}</span></div>
+      <div className="agent-dock-actions">
+        <button type="button" className="icon-button" aria-label="会话历史和能力目录" title="会话历史和能力目录" aria-pressed={showTools} onClick={() => setShowTools(!showTools)}><History size={15}/></button>
+        <button type="button" className="icon-button" aria-label="新建对话" title="新建对话" onClick={resetConversation} disabled={sessionBusy}><Plus size={15}/></button>
+        <button type="button" className="icon-button" aria-label="收起会话" title="收起会话" onClick={collapse}><ChevronDown size={15}/></button>
       </div>
-      <div className="aw-head-actions">
-        <button type="button" className="secondary-button" onClick={resetConversation} disabled={Boolean(busyRun) || sending}><Plus size={15}/>新建对话</button>
-      </div>
-    </section>
-
+    </header>
     {manifestError && <div className="aw-banner is-error" role="alert"><AlertTriangle size={17}/><div><strong>无法连接 Agent 服务</strong><p>{manifestError}</p></div></div>}
     {manifest && !configured && <div className="aw-banner is-warn"><Settings2 size={17}/><div><strong>尚未配置 Agent 模型</strong><p>请在设置中填写模型名称和 OpenAI 兼容 API 地址，并在服务端环境变量中提供 <code>DOCKDOG_AI_API_KEY</code>。未配置前仍可浏览能力目录。</p></div><button type="button" className="primary-button" onClick={onOpenSettings}>前往设置 <ArrowUpRight size={14}/></button></div>}
 
-    <div className="aw-grid">
-      <section className="aw-main panel" aria-label="Agent 对话">
-        <div className="aw-main-head">
-          <div><MessageSquare size={16}/><strong>{sessionId ? '当前会话' : '新会话'}</strong></div>
-          <span className={`aw-session-state ${busyRun ? 'is-busy' : ''}`}>{busyRun ? (busyRun.status === 'awaiting_approval' ? '等待你的审批' : 'Agent 正在执行…') : '就绪'}</span>
-        </div>
-        <div className="aw-thread" ref={thread} aria-live="polite" onScroll={event => {
+    {showTools && <Capabilities manifest={manifest} tab={tab} setTab={setTab} history={history} currentSessionId={sessionId} onOpenSession={openSession} onRefreshHistory={loadHistory} historyBusy={historyBusy}/>}
+        <div className="aw-thread" ref={thread} hidden={showTools} aria-live="polite" onScroll={event => {
           const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
-          followReply.current = scrollHeight - scrollTop - clientHeight <= 2
+          if (clientHeight) followReply.current = scrollHeight - scrollTop - clientHeight <= 2
         }}>
           {!runs.length && <div className="aw-empty">
             <span className="aw-empty-icon"><ShieldCheck size={24}/></span>
@@ -356,14 +414,20 @@ export default function AgentPage({ api, hidden, onOpenSettings }) {
           {runs.map(run => <RunCard key={run.id} run={run} approverBusy={approvingId === run.id} onDecide={decide}/>)}
         </div>
         {error && <div className="form-error aw-error" role="alert">{error}</div>}
-        <form className="aw-composer" onSubmit={submitMessage}>
-          <textarea aria-label="发送给 Agent 的任务" value={input} onChange={event => setInput(event.target.value)} onKeyDown={onComposerKey} placeholder={sessionBusy ? (busyRun?.status === 'awaiting_approval' ? '请先处理上方的审批请求…' : 'Agent 正在执行，请稍候…') : '例如：检查哪些容器占用了最多内存，并列出最近失败的任务'} maxLength={8000} rows={2} disabled={sessionBusy}/>
-          <button type="submit" className="primary-button" aria-label="发送任务" title="发送任务（Enter）" disabled={sessionBusy || !input.trim() || !configured}>{sending ? <Loader2 size={16} className="spin"/> : <Send size={16}/>}</button>
-        </form>
-        {manifest && !configured && <p className="aw-composer-hint">模型未配置，发送已禁用。</p>}
-      </section>
-
-      <Capabilities manifest={manifest} tab={tab} setTab={setTab} history={history} currentSessionId={sessionId} onOpenSession={openSession} onRefreshHistory={loadHistory} historyBusy={historyBusy}/>
     </div>
-  </div>
+        <form className="aw-composer" hidden={docked} onSubmit={submitMessage}>
+          <button ref={toggle} type="button" className="icon-button agent-dock-toggle" aria-controls="agent-dock-panel" aria-expanded={expanded} aria-label={expanded ? '收起 Agent' : '展开 Agent'} title={expanded ? '收起 Agent' : '展开 Agent'} onClick={() => setExpanded(!expanded)}><MessageSquare size={16}/></button>
+          {awaitingApproval
+            ? <button type="button" className="agent-dock-approval" onClick={openApproval}><ShieldAlert size={16}/>查看待审批任务<ArrowUpRight size={14}/></button>
+            : <>
+              <textarea ref={composer} aria-label="让 Agent 排查容器、部署应用或安排自动更新" value={input} onChange={event => setInput(event.target.value)} onKeyDown={onComposerKey} placeholder={sessionBusy ? 'Agent 正在执行…' : composerExample} maxLength={8000} rows={expanded ? 2 : 1} readOnly={sessionBusy}/>
+              <button type="submit" className="primary-button" aria-label="发送任务" title="发送任务（Enter）" disabled={sessionBusy || !input.trim() || !configured}>{sessionBusy ? <Loader2 size={16} className="spin"/> : <Send size={16}/>}</button>
+            </>}
+        </form>
+    {!docked && <button type="button" className="agent-dock-hide" aria-label="将 Agent 收到右侧" title="收到右侧" onClick={() => {
+      setExpanded(false)
+      setDocked(true)
+      requestAnimationFrame(() => edge.current?.focus())
+    }}><X size={13}/></button>}
+  </section>
 }

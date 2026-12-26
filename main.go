@@ -1897,6 +1897,19 @@ func api(w http.ResponseWriter, r *http.Request) {
 	if handleAdminAPI(w, r, path) {
 		return
 	}
+	if path == "/templates/local" && r.Method == http.MethodGet {
+		data, err := os.ReadFile(filepath.Join(dataDir(), "appstore.json"))
+		if os.IsNotExist(err) {
+			jsonResponse(w, []any{}, http.StatusOK)
+			return
+		}
+		if err != nil || !json.Valid(data) {
+			jsonResponse(w, map[string]string{"error": "本地应用目录无效"}, http.StatusInternalServerError)
+			return
+		}
+		jsonResponse(w, json.RawMessage(data), http.StatusOK)
+		return
+	}
 	if path == "/launcher/publications" && r.Method == http.MethodGet {
 		w.Header().Set("Cache-Control", "no-store")
 		apps, err := publishedApps()
