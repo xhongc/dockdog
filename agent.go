@@ -176,10 +176,12 @@ func agentSessionDir() string { return filepath.Join(dataDir(), "agent-sessions"
 
 func agentSessionPath(id string) string { return filepath.Join(agentSessionDir(), id+".json") }
 
-func agentTools() []agentTool {
+func legacyAgentTools() []agentTool {
 	return []agentTool{
 		{Name: "list_containers", Description: "列出 NAS 上所有容器及其状态、镜像、端口和所属 Compose 项目。", Parameters: agentNoArgsSchema,
-			Run: func(ctx context.Context, state *agentTurnState, args json.RawMessage) (any, error) { return listContainers() }},
+			Run: func(ctx context.Context, state *agentTurnState, args json.RawMessage) (any, error) {
+				return listContainers()
+			}},
 		{Name: "list_images", Description: "列出本地镜像（仓库、标签、大小）。", Parameters: agentNoArgsSchema,
 			Run: func(ctx context.Context, state *agentTurnState, args json.RawMessage) (any, error) {
 				out, err := docker("images", "--format", "{{json .}}")
@@ -315,7 +317,9 @@ func agentTools() []agentTool {
 			}},
 		{Name: "deploy_draft", Parameters: agentNoArgsSchema, Gated: true,
 			Description: "部署当前草稿。需要用户审批；用户填写的密码只在审批时由本地写入 .env。",
-			Reasons: func(state *agentTurnState, args json.RawMessage) ([]string, error) { return deployApprovalReasons(state.Session.Draft) },
+			Reasons: func(state *agentTurnState, args json.RawMessage) ([]string, error) {
+				return deployApprovalReasons(state.Session.Draft)
+			},
 			Run: func(ctx context.Context, state *agentTurnState, args json.RawMessage) (any, error) {
 				draft := state.Session.Draft
 				if draft == nil {
@@ -330,17 +334,18 @@ func agentTools() []agentTool {
 				if err != nil {
 					return nil, err
 				}
-				if len(preflight.PortConflicts) > 0 {
-					return nil, fmt.Errorf("端口已被占用: %s", strings.Join(preflight.PortConflicts, ", "))
+				status, result := beginComposeDeployment(composeRequest{
+					Name: materialized.Name, YAML: materialized.YAML,
+					Environment: materialized.Environment, Override: materialized.Override,
+					Confirm: true, Replace: preflight.ProjectExists, EnforceSafety: true,
+				})
+				if status != http.StatusAccepted {
+					return nil, fmt.Errorf("%v", result["error"])
 				}
-				item, err := startComposeDeploy(materialized.Name, materialized.YAML, materialized.Environment, materialized.Override, preflight.ProjectExists)
-				if err != nil {
-					return nil, fmt.Errorf("创建部署任务失败: %w", err)
-				}
-				return waitForJob(ctx, item.ID), nil
+				return waitForJob(ctx, result["jobId"].(string)), nil
 			}},
 		{Name: "project_action", Gated: true,
-			Parameters: `{"type":"object","properties":{"name":{"type":"string","description":"项目名称"},"action":{"type":"string","enum":["start","stop","restart","update","rollback"],"description":"start 启动，stop 停止，restart 重启，update 拉取新镜像并更新，rollback 回滚到上一版"}},"required":["name","action"],"additionalProperties":false}`,
+			Parameters:  `{"type":"object","properties":{"name":{"type":"string","description":"项目名称"},"action":{"type":"string","enum":["start","stop","restart","update","rollback"],"description":"start 启动，stop 停止，restart 重启，update 拉取新镜像并更新，rollback 回滚到上一版"}},"required":["name","action"],"additionalProperties":false}`,
 			Description: "对已保存的项目执行启动、停止、重启、更新或回滚。需要用户审批。",
 			Reasons: func(state *agentTurnState, args json.RawMessage) ([]string, error) {
 				input, err := decodeProjectAction(args)
@@ -368,8 +373,8 @@ func agentTools() []agentTool {
 const agentAskUserSchema = `{"type":"object","properties":{"fields":{"type":"array","maxItems":8,"items":{"type":"object","properties":{"key":{"type":"string","description":"小写英文和下划线"},"label":{"type":"string","description":"填写什么"},"how":{"type":"string","description":"具体怎么填写，含示例或格式"},"why":{"type":"string","description":"为什么需要"},"type":{"type":"string","enum":["text","path","port","password","select"]},"placeholder":{"type":"string"},"options":{"type":"array","items":{"type":"string"}},"required":{"type":"boolean"}},"required":["key","label","how","why","type","required"]}}},"required":["fields"],"additionalProperties":false}`
 
 func agentToolSpecs() []llmTool {
-	specs := make([]llmTool, 0, len(agentTools())+1)
-	for _, tool := range agentTools() {
+	specs := make([]llmTool, 0, len(legacyAgentTools())+1)
+	for _, tool := range legacyAgentTools() {
 		specs = append(specs, llmTool{Type: "function", Function: llmToolFunction{Name: tool.Name, Description: tool.Description, Parameters: json.RawMessage(tool.Parameters)}})
 	}
 	specs = append(specs, llmTool{Type: "function", Function: llmToolFunction{Name: "ask_user", Parameters: json.RawMessage(agentAskUserSchema), Description: "向用户展示表单收集缺少的信息。只询问确实需要用户决定的项目，密码必须用 password 类型；你的文字会显示为问题说明。调用后本轮结束。"}})
@@ -919,7 +924,7 @@ func (run *agentRun) invoke(ctx context.Context, state *agentTurnState, call llm
 		return `{"ok":true,"status":"awaiting_user_input"}`, true
 	}
 	var tool *agentTool
-	for _, item := range agentTools() {
+	for _, item := range legacyAgentTools() {
 		if item.Name == call.Function.Name {
 			copied := item
 			tool = &copied
@@ -1029,8 +1034,8 @@ func activeAgentRun(sessionID string) *agentRun {
 	return run
 }
 
-// handleAgentAPI 处理 /ai/chat、/ai/runs 和 /ai/sessions，自行校验登录。
-func handleAgentAPI(w http.ResponseWriter, r *http.Request, path string) bool {
+// handleLegacyAgentAPI 处理 /ai/chat、/ai/runs 和 /ai/sessions，自行校验登录。
+func handleLegacyAgentAPI(w http.ResponseWriter, r *http.Request, path string) bool {
 	if path != "/ai/chat" && !strings.HasPrefix(path, "/ai/runs/") && path != "/ai/sessions" && !strings.HasPrefix(path, "/ai/sessions/") {
 		return false
 	}

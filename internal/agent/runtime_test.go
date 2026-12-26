@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,6 +14,46 @@ import (
 	"testing"
 	"time"
 )
+
+func TestRunShowsReplyBeforeModelFinishes(t *testing.T) {
+	finish := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request openAIRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || !request.Stream {
+			t.Error("expected a streaming request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-finish:
+		case <-r.Context().Done():
+			return
+		case <-time.After(5 * time.Second):
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\" world\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+	store := newMemoryStore()
+	runtime := NewRuntime(store, NewRegistry(), func() (Model, string, error) {
+		return &OpenAIClient{BaseURL: server.URL}, "test-model", nil
+	})
+	run, err := runtime.Start(Input{Message: "hi", Scopes: AllScopes()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForRun(t, runtime, run.ID, func(run *Run) bool {
+		return run.Status == StatusRunning && run.Reply == "Hello"
+	})
+	close(finish)
+	completed := waitForRun(t, runtime, run.ID, func(run *Run) bool { return IsTerminal(run.Status) })
+	if completed.Status != StatusCompleted || completed.Reply != "Hello world" {
+		t.Fatalf("completed run = %+v", completed)
+	}
+}
 
 type memoryStore struct {
 	mu   sync.Mutex

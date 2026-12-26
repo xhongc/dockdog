@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -40,6 +41,7 @@ type ChatRequest struct {
 	Model    string
 	Messages []Message
 	Tools    []map[string]any
+	OnDelta  func(string)
 }
 
 // ChatResponse is the assistant message returned by the model.
@@ -66,6 +68,7 @@ type openAIRequest struct {
 	Model    string           `json:"model"`
 	Messages []Message        `json:"messages"`
 	Tools    []map[string]any `json:"tools,omitempty"`
+	Stream   bool             `json:"stream,omitempty"`
 }
 
 type openAIResponse struct {
@@ -89,7 +92,7 @@ type openAIResponse struct {
 	} `json:"error"`
 }
 
-// Chat performs one non-streaming chat completion.
+// Chat performs one chat completion and reports text fragments when requested.
 func (c *OpenAIClient) Chat(ctx context.Context, request ChatRequest) (ChatResponse, error) {
 	endpoint, err := chatCompletionsURL(c.BaseURL)
 	if err != nil {
@@ -102,7 +105,7 @@ func (c *OpenAIClient) Chat(ctx context.Context, request ChatRequest) (ChatRespo
 	if model == "" {
 		return ChatResponse{}, errors.New("模型名称未配置")
 	}
-	body, err := json.Marshal(openAIRequest{Model: model, Messages: request.Messages, Tools: request.Tools})
+	body, err := json.Marshal(openAIRequest{Model: model, Messages: request.Messages, Tools: request.Tools, Stream: request.OnDelta != nil})
 	if err != nil {
 		return ChatResponse{}, err
 	}
@@ -111,6 +114,9 @@ func (c *OpenAIClient) Chat(ctx context.Context, request ChatRequest) (ChatRespo
 		return ChatResponse{}, err
 	}
 	httpRequest.Header.Set("Content-Type", "application/json")
+	if request.OnDelta != nil {
+		httpRequest.Header.Set("Accept", "text/event-stream, application/json")
+	}
 	if c.APIKey != "" {
 		httpRequest.Header.Set("Authorization", "Bearer "+c.APIKey)
 	}
@@ -126,6 +132,10 @@ func (c *OpenAIClient) Chat(ctx context.Context, request ChatRequest) (ChatRespo
 		return ChatResponse{}, fmt.Errorf("无法连接模型 API: %w", err)
 	}
 	defer response.Body.Close()
+	if response.StatusCode >= 200 && response.StatusCode < 300 &&
+		strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
+		return readChatStream(response.Body, request.OnDelta)
+	}
 	payload, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
 	if err != nil {
 		return ChatResponse{}, fmt.Errorf("读取模型响应失败: %w", err)
@@ -174,6 +184,78 @@ func (c *OpenAIClient) Chat(ctx context.Context, request ChatRequest) (ChatRespo
 		})
 	}
 	return ChatResponse{Message: message, FinishReason: choice.FinishReason}, nil
+}
+
+func readChatStream(body io.Reader, onDelta func(string)) (ChatResponse, error) {
+	const maxBytes = 4 << 20
+	scanner := bufio.NewScanner(io.LimitReader(body, maxBytes))
+	scanner.Buffer(make([]byte, 4096), maxBytes)
+	var content strings.Builder
+	result := ChatResponse{Message: Message{Role: "assistant"}}
+	for scanner.Scan() {
+		data, ok := strings.CutPrefix(scanner.Text(), "data:")
+		if !ok {
+			continue
+		}
+		data = strings.TrimSpace(data)
+		if data == "[DONE]" {
+			result.Message.Content = content.String()
+			return result, nil
+		}
+		var chunk struct {
+			Error   *struct{ Message string } `json:"error"`
+			Choices []struct {
+				FinishReason string `json:"finish_reason"`
+				Delta        struct {
+					Content   json.RawMessage `json:"content"`
+					ToolCalls []struct {
+						Index int `json:"index"`
+						ToolCall
+					} `json:"tool_calls"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			return ChatResponse{}, fmt.Errorf("模型流式响应格式无效: %w", err)
+		}
+		if chunk.Error != nil {
+			return ChatResponse{}, fmt.Errorf("模型 API 错误: %s", chunk.Error.Message)
+		}
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+		choice := chunk.Choices[0]
+		result.FinishReason = choice.FinishReason
+		if text := decodeContent(choice.Delta.Content); text != "" {
+			content.WriteString(text)
+			if onDelta != nil {
+				onDelta(text)
+			}
+		}
+		for _, part := range choice.Delta.ToolCalls {
+			if part.Index < 0 || part.Index >= 128 {
+				return ChatResponse{}, errors.New("模型工具调用索引无效")
+			}
+			for len(result.Message.ToolCalls) <= part.Index {
+				result.Message.ToolCalls = append(result.Message.ToolCalls, ToolCall{})
+			}
+			call := &result.Message.ToolCalls[part.Index]
+			call.ID += part.ID
+			if part.Type != "" {
+				call.Type = part.Type
+			}
+			call.Function.Name += part.Function.Name
+			call.Function.Arguments += part.Function.Arguments
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return ChatResponse{}, fmt.Errorf("读取模型响应失败: %w", err)
+	}
+	if result.FinishReason != "" {
+		result.Message.Content = content.String()
+		return result, nil
+	}
+	return ChatResponse{}, errors.New("模型流式响应中途中断")
 }
 
 func chatCompletionsURL(baseURL string) (string, error) {

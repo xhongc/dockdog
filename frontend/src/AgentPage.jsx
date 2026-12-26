@@ -251,22 +251,24 @@ export default function AgentPage({ api, hidden, onOpenSettings }) {
 
   useEffect(() => { if (!hidden) bottom.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }) }, [runs, hidden])
 
-  // Poll the in-flight run until it finishes or pauses for approval. Depending
-  // on updatedAt re-arms the timer after every fetched snapshot.
+  const activeRunID = activeRun?.id
   useEffect(() => {
-    if (hidden || !activeRun) return undefined
+    if (hidden || !activeRunID) return undefined
     let cancelled = false
-    const timer = setTimeout(async () => {
+    let timer
+    const poll = async () => {
       try {
-        const data = await api(`/api/agent/runs/${activeRun.id}`)
+        const data = await api(`/api/agent/runs/${activeRunID}`)
         if (cancelled) return
         setRuns(current => current.map(run => run.id === data.run.id ? data.run : run))
+        if (isLive(data.run.status)) timer = setTimeout(poll, 800)
       } catch (failure) {
         if (!cancelled) setError(failure.message)
       }
-    }, 800)
+    }
+    timer = setTimeout(poll, 800)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [hidden, activeRun?.id, activeRun?.status, activeRun?.updatedAt])
+  }, [hidden, activeRunID])
 
   const replaceRun = run => setRuns(current => current.some(item => item.id === run.id) ? current.map(item => item.id === run.id ? run : item) : [...current, run])
 

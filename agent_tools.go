@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -473,7 +474,7 @@ func agentTools() []agentlib.Tool {
 			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
 				args, _ := argMap(raw)
 				name, action := argString(args, "name"), argString(args, "action")
-				if err := performProjectAction(name, action); err != nil {
+				if _, err := performProjectAction(name, action); err != nil {
 					return nil, err
 				}
 				return map[string]any{"ok": true, "name": name, "action": action}, nil
@@ -699,22 +700,18 @@ func projectActionImpact(name, action string) string {
 
 // performProjectAction mirrors the existing project action API and is shared by
 // the agent tool. It keeps Dockdog's rollback compensation semantics.
-func performProjectAction(name, action string) error {
+func performProjectAction(name, action string) (int, error) {
 	if !validProjectName(name) {
-		return fmt.Errorf("项目名称无效")
-	}
-	yaml, err := projectYAML(name)
-	if err != nil {
-		return err
+		return http.StatusBadRequest, fmt.Errorf("项目名称无效")
 	}
 	if action == "rollback" {
 		if err := rollbackProject(name); err != nil {
-			return err
+			return http.StatusConflict, err
 		}
-		yaml, err = projectYAML(name)
+		yaml, err := projectYAML(name)
 		if err != nil {
 			_ = rollbackProject(name)
-			return err
+			return http.StatusInternalServerError, err
 		}
 		if err := runComposeProject(name, yaml, "rollback"); err != nil {
 			rollbackErr := rollbackProject(name)
@@ -724,16 +721,23 @@ func performProjectAction(name, action string) error {
 				}
 			}
 			if rollbackErr != nil {
-				return fmt.Errorf("回滚失败: %v；恢复当前版本失败: %v", err, rollbackErr)
+				return http.StatusInternalServerError, fmt.Errorf("回滚失败: %v；恢复当前版本失败: %v", err, rollbackErr)
 			}
-			return err
+			return http.StatusInternalServerError, err
 		}
-		return nil
+		return http.StatusOK, nil
+	}
+	yaml, err := projectYAML(name)
+	if err != nil {
+		return http.StatusNotFound, err
 	}
 	if !slices.Contains([]string{"start", "stop", "restart", "update"}, action) {
-		return fmt.Errorf("不支持的项目操作")
+		return http.StatusBadRequest, fmt.Errorf("不支持的项目操作")
 	}
-	return runComposeProject(name, yaml, action)
+	if err := runComposeProject(name, yaml, action); err != nil {
+		return http.StatusInternalServerError, err
+	}
+	return http.StatusOK, nil
 }
 
 // deploymentWaitSeconds is how long deploy_project waits for the deployment job

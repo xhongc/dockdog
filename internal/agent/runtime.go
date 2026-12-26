@@ -91,6 +91,7 @@ type Runtime struct {
 	scopes  map[string][]Scope
 	busy    map[string]bool
 	hosts   map[string]string
+	replies map[string]*strings.Builder
 }
 
 const defaultSystemPrompt = `你是 Dockdog 的 NAS Docker 运维 Agent。Dockdog 运行在 NAS 上，通过一组受控工具管理容器、Compose 项目、镜像、数据卷、网络、端口和自动化任务。
@@ -108,7 +109,7 @@ const defaultSystemPrompt = `你是 Dockdog 的 NAS Docker 运维 Agent。Dockdo
 func NewRuntime(store Store, registry *Registry, models ModelFactory) *Runtime {
 	return &Runtime{
 		store: store, registry: registry, models: models, systemPrompt: defaultSystemPrompt,
-		maxIterations: 8, pending: map[string][]rawPending{}, scopes: map[string][]Scope{}, busy: map[string]bool{}, hosts: map[string]string{},
+		maxIterations: 8, pending: map[string][]rawPending{}, scopes: map[string][]Scope{}, busy: map[string]bool{}, hosts: map[string]string{}, replies: map[string]*strings.Builder{},
 	}
 }
 
@@ -281,8 +282,19 @@ func decisionsFor(items []rawPending, decisions map[string]bool) map[string]bool
 	return result
 }
 
-// GetRun returns the latest persisted state of one run.
-func (r *Runtime) GetRun(id string) (*Run, error) { return r.store.Get(id) }
+// GetRun includes the current reply while the model is generating it.
+func (r *Runtime) GetRun(id string) (*Run, error) {
+	run, err := r.store.Get(id)
+	if err != nil || run.Status != StatusRunning {
+		return run, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if reply := r.replies[id]; reply != nil {
+		run.Reply = reply.String()
+	}
+	return run, nil
+}
 
 // ListRuns lists runs for the workbench and external clients.
 func (r *Runtime) ListRuns(sessionID string, limit int) ([]Run, error) {
@@ -294,6 +306,7 @@ func (r *Runtime) release(runID, sessionID string) {
 	delete(r.pending, runID)
 	delete(r.scopes, runID)
 	delete(r.hosts, runID)
+	delete(r.replies, runID)
 	delete(r.busy, sessionID)
 	r.mu.Unlock()
 }
@@ -368,7 +381,16 @@ func (r *Runtime) execute(runID string, model Model, scopes []Scope, approval *a
 		modelMessages := make([]Message, 0, len(run.Messages)+1)
 		modelMessages = append(modelMessages, Message{Role: "system", Content: r.systemPrompt})
 		modelMessages = append(modelMessages, run.Messages...)
-		response, chatErr := model.Chat(context.Background(), ChatRequest{Model: run.Model, Messages: modelMessages, Tools: tools})
+		var reply strings.Builder
+		response, chatErr := model.Chat(context.Background(), ChatRequest{
+			Model: run.Model, Messages: modelMessages, Tools: tools,
+			OnDelta: func(text string) {
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				reply.WriteString(text)
+				r.replies[runID] = &reply
+			},
+		})
 		if chatErr != nil {
 			r.fail(run, sessionID, "模型调用失败: "+chatErr.Error())
 			finished = true
@@ -398,6 +420,9 @@ func (r *Runtime) execute(runID string, model Model, scopes []Scope, approval *a
 			return
 		}
 
+		r.mu.Lock()
+		delete(r.replies, runID)
+		r.mu.Unlock()
 		pendingCalls := make([]PendingCall, 0)
 		rawItems := make([]rawPending, 0)
 		allowed := scopeSet(scopes)

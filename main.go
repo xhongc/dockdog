@@ -1773,7 +1773,7 @@ func api(w http.ResponseWriter, r *http.Request) {
 	if handleAgentAPI(w, r, path) {
 		return
 	}
-	if handleAgentSessions(w, r, path) {
+	if handleLegacyAgentAPI(w, r, path) {
 		return
 	}
 	if path == "/ai/settings" {

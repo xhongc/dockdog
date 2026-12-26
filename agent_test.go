@@ -19,7 +19,7 @@ func TestValidateAgentFields(t *testing.T) {
 			t.Errorf("invalid schema constant: %s", schema)
 		}
 	}
-	for _, tool := range agentTools() {
+	for _, tool := range legacyAgentTools() {
 		if !json.Valid([]byte(tool.Parameters)) {
 			t.Errorf("tool %s has invalid parameters", tool.Name)
 		}
