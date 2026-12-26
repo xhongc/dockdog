@@ -1,3 +1,4 @@
+import { language, t } from './i18n.js'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -15,25 +16,25 @@ const savedSessionId = () => { try { return sessionStorage.getItem(sessionStorag
 const storeSessionId = id => { try { if (id) sessionStorage.setItem(sessionStorageKey, id); else sessionStorage.removeItem(sessionStorageKey) } catch {} }
 
 const runStatus = {
-  queued: ['排队中', 'is-busy'],
-  running: ['执行中', 'is-busy'],
-  awaiting_approval: ['等待审批', 'is-warn'],
-  completed: ['已完成', 'is-ok'],
-  failed: ['失败', 'is-err'],
+  queued: [t("排队中"), 'is-busy'],
+  running: [t("执行中"), 'is-busy'],
+  awaiting_approval: [t("等待审批"), 'is-warn'],
+  completed: [t("已完成"), 'is-ok'],
+  failed: [t("失败"), 'is-err'],
 }
 const stepStatus = {
-  pending: ['等待审批', 'is-warn'],
-  completed: ['已完成', 'is-ok'],
-  rejected: ['已拒绝', 'is-muted'],
-  error: ['失败', 'is-err'],
+  pending: [t("等待审批"), 'is-warn'],
+  completed: [t("已完成"), 'is-ok'],
+  rejected: [t("已拒绝"), 'is-muted'],
+  error: [t("失败"), 'is-err'],
 }
 const isLive = status => status === 'queued' || status === 'running'
 const isBusy = status => isLive(status) || status === 'awaiting_approval'
 const examples = [
-  '帮我部署一个音乐刮削软件 music_tag_web',
-  '检查 NAS 上运行中的容器和资源占用',
-  '列出所有 Compose 项目及端口占用',
-  '帮我给 music_tag_web 设置每天自动更新',
+  t("帮我部署一个音乐刮削软件 music_tag_web"),
+  t("检查 NAS 上运行中的容器和资源占用"),
+  t("列出所有 Compose 项目及端口占用"),
+  t("帮我给 music_tag_web 设置每天自动更新"),
 ]
 const composerExample = (() => {
   const key = 'dockdog.agent.example'
@@ -52,7 +53,7 @@ const pretty = value => {
   try { return JSON.stringify(value, null, 2) } catch { return String(value) }
 }
 const hasValue = value => value !== undefined && value !== null && value !== '' && !(typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0)
-const scopeLabel = { read: '只读', operate: '运维', deploy: '部署' }
+const scopeLabel = { read: t("只读"), operate: t("运维"), deploy: t("部署") }
 
 function StatusChip({ map, status }) {
   const [label, tone] = map[status] || [status, 'is-muted']
@@ -63,11 +64,11 @@ function RunCard({ run, approverBusy, onDecide }) {
   const [statusLabel, statusTone] = runStatus[run.status] || [run.status, 'is-muted']
   const live = isLive(run.status)
   return <article className="aw-turn">
-    <div className="aw-prompt"><span>你</span><MessageMarkdown>{run.prompt}</MessageMarkdown></div>
+    <div className="aw-prompt"><span>{t("你")}</span><MessageMarkdown>{run.prompt}</MessageMarkdown></div>
     <div className="aw-agent">
       <div className="aw-agent-head">
         <span className="aw-agent-mark">D</span>
-        <div><strong>Dockdog Agent</strong><small>{run.model || '模型'} · {new Date(run.createdAt).toLocaleTimeString()}</small></div>
+        <div><strong>Dockdog Agent</strong><small>{run.model || t("模型")} · {new Date(run.createdAt).toLocaleTimeString(language)}</small></div>
         <span className={`aw-chip ${statusTone}`}>{live && <Loader2 size={11} className="spin"/>}{!live && <i />}{statusLabel}</span>
       </div>
       {!!run.steps?.length && <ol className="aw-steps">
@@ -80,16 +81,16 @@ function RunCard({ run, approverBusy, onDecide }) {
               <div className="aw-step-title">
                 <strong>{step.title || step.name}</strong>
                 <code>{step.name}</code>
-                {step.risk === 'high' && <span className="aw-risk">高风险</span>}
+                {step.risk === 'high' && <span className="aw-risk">{t("高风险")}</span>}
                 {step.scope && <span className="aw-scope">{scopeLabel[step.scope] || step.scope}</span>}
                 <span className="aw-step-state">{label}</span>
               </div>
               {(hasValue(step.arguments) || hasValue(step.preview) || hasValue(step.result) || step.error) && <details className="aw-step-detail">
-                <summary>查看详情</summary>
-                {hasValue(step.arguments) && <><span>调用参数（已脱敏）</span><pre>{pretty(step.arguments)}</pre></>}
-                {hasValue(step.preview) && <><span>操作预览</span><pre>{pretty(step.preview)}</pre></>}
-                {step.error && <><span>错误</span><pre className="is-error">{step.error}</pre></>}
-                {hasValue(step.result) && <><span>执行结果</span><pre>{pretty(step.result)}</pre></>}
+                <summary>{t("查看详情")}</summary>
+                {hasValue(step.arguments) && <><span>{t("调用参数（已脱敏）")}</span><pre>{pretty(step.arguments)}</pre></>}
+                {hasValue(step.preview) && <><span>{t("操作预览")}</span><pre>{pretty(step.preview)}</pre></>}
+                {step.error && <><span>{t("错误")}</span><pre className="is-error">{step.error}</pre></>}
+                {hasValue(step.result) && <><span>{t("执行结果")}</span><pre>{pretty(step.result)}</pre></>}
               </details>}
             </div>
           </li>
@@ -124,38 +125,38 @@ function ApprovalCard({ run, busy, onDecide }) {
     })
     onDecide(run, decisions, payload)
   }
-  return <section className="aw-approval" aria-label="待审批操作">
+  return <section className="aw-approval" aria-label={t("待审批操作")}>
     <div className="aw-approval-head">
       <ShieldAlert size={17}/>
-      <div><strong>需要你的审批</strong><p>以下高风险操作由模型发起，Dockdog 不会自动执行。逐项决定后提交；如配置中有密钥占位符，请在这里填写对应值。</p></div>
+      <div><strong>{t("需要你的审批")}</strong><p>{t("以下高风险操作由模型发起，Dockdog 不会自动执行。逐项决定后提交；如配置中有密钥占位符，请在这里填写对应值。")}</p></div>
     </div>
     {run.pending.map(call => <div className="aw-call" key={call.id}>
       <div className="aw-call-head">
         <div><strong>{call.title || call.name}</strong><code>{call.name}</code></div>
-        <span className="aw-risk">高风险</span>
+        <span className="aw-risk">{t("高风险")}</span>
       </div>
       <p className="aw-call-desc">{call.description}</p>
-      {hasValue(call.arguments) && <div className="aw-call-block"><span>调用参数（敏感值已隐藏）</span><pre>{pretty(call.arguments)}</pre></div>}
-      {hasValue(call.preview) && <div className="aw-call-block"><span>操作影响预览</span><pre>{pretty(call.preview)}</pre></div>}
+      {hasValue(call.arguments) && <div className="aw-call-block"><span>{t("调用参数（敏感值已隐藏）")}</span><pre>{pretty(call.arguments)}</pre></div>}
+      {hasValue(call.preview) && <div className="aw-call-block"><span>{t("操作影响预览")}</span><pre>{pretty(call.preview)}</pre></div>}
       {!!call.secrets?.length && <div className="aw-call-block aw-secrets">
-        <span>需要你填写的密钥（仅用于本次执行，不保存、不发送给模型）</span>
+        <span>{t("需要你填写的密钥（仅用于本次执行，不保存、不发送给模型）")}</span>
         {call.secrets.map(name => <label className="aw-secret-field" key={name}>
           <span>{secretLabel(name)} <code>{name}</code></span>
-          <input type="password" value={secrets[call.id]?.[name] || ''} onChange={event => setSecret(call.id, name, event.target.value)} autoComplete="new-password" spellCheck={false} placeholder={decisions[call.id] === false ? '已拒绝，无需填写' : '输入密钥值，随审批一起提交'} disabled={busy || decisions[call.id] === false} aria-label={`${secretLabel(name)} 的值`}/>
+          <input type="password" value={secrets[call.id]?.[name] || ''} onChange={event => setSecret(call.id, name, event.target.value)} autoComplete="new-password" spellCheck={false} placeholder={decisions[call.id] === false ? t("已拒绝，无需填写") : t("输入密钥值，随审批一起提交")} disabled={busy || decisions[call.id] === false} aria-label={t("{0} 的值", secretLabel(name))}/>
         </label>)}
       </div>}
       {!!call.reusedSecrets?.length && <div className="aw-call-block aw-reused-secrets">
-        <span>将沿用项目当前保存的密钥（不显示明文，也不发送给模型）</span>
+        <span>{t("将沿用项目当前保存的密钥（不显示明文，也不发送给模型）")}</span>
         <ul>{call.reusedSecrets.map(name => <li key={name}>{secretLabel(name)} <code>{name}</code></li>)}</ul>
       </div>}
-      <div className="aw-decision" role="group" aria-label={`审批 ${call.title || call.name}`}>
-        <button type="button" className={`aw-vote approve ${decisions[call.id] === true ? 'selected' : ''}`} aria-pressed={decisions[call.id] === true} onClick={() => toggle(call.id, true)} disabled={busy}><Check size={14}/>批准执行</button>
-        <button type="button" className={`aw-vote reject ${decisions[call.id] === false ? 'selected' : ''}`} aria-pressed={decisions[call.id] === false} onClick={() => toggle(call.id, false)} disabled={busy}><Ban size={14}/>拒绝</button>
+      <div className="aw-decision" role="group" aria-label={t("审批 {0}", call.title || call.name)}>
+        <button type="button" className={`aw-vote approve ${decisions[call.id] === true ? 'selected' : ''}`} aria-pressed={decisions[call.id] === true} onClick={() => toggle(call.id, true)} disabled={busy}><Check size={14}/>{t("批准执行")}</button>
+        <button type="button" className={`aw-vote reject ${decisions[call.id] === false ? 'selected' : ''}`} aria-pressed={decisions[call.id] === false} onClick={() => toggle(call.id, false)} disabled={busy}><Ban size={14}/>{t("拒绝")}</button>
       </div>
     </div>)}
     <div className="aw-approval-foot">
-      <small>审批参数与密钥只保留在服务进程内存中，不写入记录、不发送给模型；Dockdog 重启后该请求会失效。</small>
-      <button type="button" className="primary-button" disabled={busy || !complete || !secretsReady} onClick={submit}>{busy ? <Loader2 size={14} className="spin"/> : <ShieldCheck size={14}/>}提交审批决定</button>
+      <small>{t("审批参数与密钥只保留在服务进程内存中，不写入记录、不发送给模型；Dockdog 重启后该请求会失效。")}</small>
+      <button type="button" className="primary-button" disabled={busy || !complete || !secretsReady} onClick={submit}>{busy ? <Loader2 size={14} className="spin"/> : <ShieldCheck size={14}/>}{t("提交审批决定")}</button>
     </div>
   </section>
 }
@@ -163,19 +164,19 @@ function ApprovalCard({ run, busy, onDecide }) {
 function Capabilities({ manifest, tab, setTab, history, currentSessionId, onOpenSession, onRefreshHistory, historyBusy }) {
   return <aside className="aw-side panel">
     <div className="aw-tabs" role="tablist">
-      <button type="button" role="tab" aria-selected={tab === 'tools'} className={tab === 'tools' ? 'active' : ''} onClick={() => setTab('tools')}><Wrench size={14}/>能力目录{manifest?.tools?.length ? <span>{manifest.tools.length}</span> : null}</button>
-      <button type="button" role="tab" aria-selected={tab === 'history'} className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')}><History size={14}/>历史会话</button>
+      <button type="button" role="tab" aria-selected={tab === 'tools'} className={tab === 'tools' ? 'active' : ''} onClick={() => setTab('tools')}><Wrench size={14}/>{t("能力目录")}{manifest?.tools?.length ? <span>{manifest.tools.length}</span> : null}</button>
+      <button type="button" role="tab" aria-selected={tab === 'history'} className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')}><History size={14}/>{t("历史会话")}</button>
     </div>
     {tab === 'tools' && <div className="aw-tab-body">
-      {!manifest && <p className="aw-side-note">正在读取能力清单…</p>}
+      {!manifest && <p className="aw-side-note">{t("正在读取能力清单…")}</p>}
       {manifest && <>
-        <p className="aw-side-note">模型只能通过下列受控工具操作 NAS，<b>高风险</b>工具必须经你审批。</p>
+        <p className="aw-side-note">{t("模型只能通过下列受控工具操作 NAS，")}<b>{t("高风险")}</b>{t("工具必须经你审批。")}</p>
         <ul className="aw-tool-list">
           {(manifest.tools || []).map(tool => <li className="aw-tool" key={tool.name}>
             <details>
               <summary>
                 <span className="aw-tool-title"><strong>{tool.title || tool.name}</strong><code>{tool.name}</code></span>
-                <span className="aw-tool-tags">{tool.risk === 'high' ? <span className="aw-risk">高风险</span> : <span className="aw-scope">只读/低风险</span>}<span className="aw-scope">{scopeLabel[tool.scope] || tool.scope}</span></span>
+                <span className="aw-tool-tags">{tool.risk === 'high' ? <span className="aw-risk">{t("高风险")}</span> : <span className="aw-scope">{t("只读/低风险")}</span>}<span className="aw-scope">{scopeLabel[tool.scope] || tool.scope}</span></span>
               </summary>
               <p>{tool.description}</p>
               {tool.parameters && <pre>{pretty(tool.parameters)}</pre>}
@@ -183,21 +184,21 @@ function Capabilities({ manifest, tab, setTab, history, currentSessionId, onOpen
           </li>)}
         </ul>
         <details className="aw-connect">
-          <summary><Terminal size={14}/>外部 Agent 接入</summary>
-          <p>协议 <code>{manifest.agentProtocol}</code>，使用 <code>Authorization: Bearer &lt;DOCKDOG_AGENT_TOKEN&gt;</code> 调用，仅可访问 <code>/api/agent/*</code>。</p>
-          <p>{manifest.auth?.bearerToken ? '服务端已配置访问令牌。' : '服务端尚未配置 DOCKDOG_AGENT_TOKEN，目前只有浏览器登录会话可以访问。'} 访问令牌可以发起运行和调用工具，但不能自行审批：<code>/api/agent/runs/&#123;id&#125;/approve</code> 会返回 <code>403</code>。</p>
-          <p>审批必须由已登录的浏览器会话，或单独配置的 <code>DOCKDOG_AGENT_APPROVAL_TOKEN</code> 完成（该令牌只能查看运行记录和提交审批）。{manifest.auth?.approvalToken ? '服务端已配置审批令牌。' : '服务端尚未配置审批令牌。'}</p>
+          <summary><Terminal size={14}/>{t("外部 Agent 接入")}</summary>
+          <p>{t("协议")} <code>{manifest.agentProtocol}</code>{t("，使用")} <code>Authorization: Bearer &lt;DOCKDOG_AGENT_TOKEN&gt;</code> {t("调用，仅可访问")} <code>/api/agent/*</code>。</p>
+          <p>{manifest.auth?.bearerToken ? t("服务端已配置访问令牌。") : t("服务端尚未配置 DOCKDOG_AGENT_TOKEN，目前只有浏览器登录会话可以访问。")} {t("访问令牌可以发起运行和调用工具，但不能自行审批：")}<code>/api/agent/runs/&#123;id&#125;/approve</code> {t("会返回")} <code>403</code>。</p>
+          <p>{t("审批必须由已登录的浏览器会话，或单独配置的")} <code>DOCKDOG_AGENT_APPROVAL_TOKEN</code> {t("完成（该令牌只能查看运行记录和提交审批）。")}{manifest.auth?.approvalToken ? t("服务端已配置审批令牌。") : t("服务端尚未配置审批令牌。")}</p>
           <ul>{Object.entries(manifest.endpoints || {}).map(([key, value]) => <li key={key}><code>{value}</code></li>)}</ul>
         </details>
       </>}
     </div>}
     {tab === 'history' && <div className="aw-tab-body">
-      <div className="aw-history-head"><span className="aw-side-note">最近的 Agent 会话</span><button type="button" className="icon-button" aria-label="刷新历史会话" title="刷新历史会话" onClick={onRefreshHistory} disabled={historyBusy}>{historyBusy ? <Loader2 size={14} className="spin"/> : <RefreshCw size={14}/>}</button></div>
-      {!history.length && <p className="aw-side-note">还没有历史会话。</p>}
+      <div className="aw-history-head"><span className="aw-side-note">{t("最近的 Agent 会话")}</span><button type="button" className="icon-button" aria-label={t("刷新历史会话")} title={t("刷新历史会话")} onClick={onRefreshHistory} disabled={historyBusy}>{historyBusy ? <Loader2 size={14} className="spin"/> : <RefreshCw size={14}/>}</button></div>
+      {!history.length && <p className="aw-side-note">{t("还没有历史会话。")}</p>}
       <ul className="aw-history-list">{history.map(item => <li key={item.sessionId}>
         <button type="button" className={`aw-history-row ${item.sessionId === currentSessionId ? 'active' : ''}`} onClick={() => onOpenSession(item.sessionId)} disabled={historyBusy}>
-          <span className="aw-history-prompt">{item.prompt || '（无标题）'}</span>
-          <small>{new Date(item.updatedAt).toLocaleString()} · <StatusChip map={runStatus} status={item.status}/></small>
+          <span className="aw-history-prompt">{item.prompt || t("（无标题）")}</span>
+          <small>{new Date(item.updatedAt).toLocaleString(language)} · <StatusChip map={runStatus} status={item.status}/></small>
         </button>
       </li>)}</ul>
     </div>}
@@ -349,14 +350,14 @@ export default function AgentPage({ api, expanded, setExpanded, onOpenSettings, 
       const data = await api(`/api/agent/runs/${run.id}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decisions, secrets }) })
       replaceRun(data.run); setActiveRunId(run.id)
     } catch (failure) {
-      setError(failure.message.includes('过期') ? `${failure.message}（待审批参数不会写入数据库，请重新发起任务）` : failure.message)
+      setError(failure.message.includes('过期') ? t("{0}（待审批参数不会写入数据库，请重新发起任务）", failure.message) : failure.message)
       try { const fresh = await api(`/api/agent/runs/${run.id}`); replaceRun(fresh.run) } catch { /* keep previous snapshot */ }
     } finally { setApprovingId('') }
   }
 
   const resetConversation = () => {
     if (busyRun) return
-    if (runs.length && !window.confirm('新建 Agent 对话？当前对话视图会清空，历史记录仍会保留。')) return
+    if (runs.length && !window.confirm(t("新建 Agent 对话？当前对话视图会清空，历史记录仍会保留。"))) return
     setSessionId(''); storeSessionId(''); setRuns([]); setActiveRunId(''); setInput(''); setError('')
     setShowTools(false)
     followReply.current = true
@@ -386,22 +387,22 @@ export default function AgentPage({ api, expanded, setExpanded, onOpenSettings, 
       collapse()
     }
   }}>
-    {docked && <button ref={edge} type="button" className={`agent-edge${awaitingApproval ? ' needs-approval' : ''}`} aria-label={awaitingApproval ? 'Agent 有待审批任务' : '恢复 Agent 输入栏'} title={awaitingApproval ? '查看待审批任务' : '恢复 Agent 输入栏'} onClick={() => {
+    {docked && <button ref={edge} type="button" className={`agent-edge${awaitingApproval ? ' needs-approval' : ''}`} aria-label={awaitingApproval ? t("Agent 有待审批任务") : t("恢复 Agent 输入栏")} title={awaitingApproval ? t("查看待审批任务") : t("恢复 Agent 输入栏")} onClick={() => {
       setDocked(false)
       if (awaitingApproval) openApproval()
       requestAnimationFrame(() => toggle.current?.focus())
     }}>{awaitingApproval ? <ShieldAlert size={14}/> : <MessageSquare size={14}/>}</button>}
     <div className="agent-dock-panel" id="agent-dock-panel" hidden={!expanded || docked}>
     <header className="aw-main-head">
-      <div><strong>Agent</strong><span className={`aw-session-state ${busyRun ? 'is-busy' : ''}`}>{awaitingApproval ? '待审批' : busyRun ? '执行中' : sessionId ? '当前会话' : '新会话'}</span></div>
+      <div><strong>Agent</strong><span className={`aw-session-state ${busyRun ? 'is-busy' : ''}`}>{awaitingApproval ? t("待审批") : busyRun ? t("执行中") : sessionId ? t("当前会话") : t("新会话")}</span></div>
       <div className="agent-dock-actions">
-        <button type="button" className="icon-button" aria-label="会话历史和能力目录" title="会话历史和能力目录" aria-pressed={showTools} onClick={() => setShowTools(!showTools)}><History size={15}/></button>
-        <button type="button" className="icon-button" aria-label="新建对话" title="新建对话" onClick={resetConversation} disabled={sessionBusy}><Plus size={15}/></button>
-        <button type="button" className="icon-button" aria-label="收起会话" title="收起会话" onClick={collapse}><ChevronDown size={15}/></button>
+        <button type="button" className="icon-button" aria-label={t("会话历史和能力目录")} title={t("会话历史和能力目录")} aria-pressed={showTools} onClick={() => setShowTools(!showTools)}><History size={15}/></button>
+        <button type="button" className="icon-button" aria-label={t("新建对话")} title={t("新建对话")} onClick={resetConversation} disabled={sessionBusy}><Plus size={15}/></button>
+        <button type="button" className="icon-button" aria-label={t("收起会话")} title={t("收起会话")} onClick={collapse}><ChevronDown size={15}/></button>
       </div>
     </header>
-    {manifestError && <div className="aw-banner is-error" role="alert"><AlertTriangle size={17}/><div><strong>无法连接 Agent 服务</strong><p>{manifestError}</p></div></div>}
-    {manifest && !configured && <div className="aw-banner is-warn"><Settings2 size={17}/><div><strong>尚未配置 Agent 模型</strong><p>请在设置中填写模型名称和 OpenAI 兼容 API 地址，并在服务端环境变量中提供 <code>DOCKDOG_AI_API_KEY</code>。未配置前仍可浏览能力目录。</p></div><button type="button" className="primary-button" onClick={onOpenSettings}>前往设置 <ArrowUpRight size={14}/></button></div>}
+    {manifestError && <div className="aw-banner is-error" role="alert"><AlertTriangle size={17}/><div><strong>{t("无法连接 Agent 服务")}</strong><p>{manifestError}</p></div></div>}
+    {manifest && !configured && <div className="aw-banner is-warn"><Settings2 size={17}/><div><strong>{t("尚未配置 Agent 模型")}</strong><p>{t("请在设置中填写模型名称和 OpenAI 兼容 API 地址，并在服务端环境变量中提供")} <code>DOCKDOG_AI_API_KEY</code>{t("。未配置前仍可浏览能力目录。")}</p></div><button type="button" className="primary-button" onClick={onOpenSettings}>{t("前往设置")} <ArrowUpRight size={14}/></button></div>}
 
     {showTools && <Capabilities manifest={manifest} tab={tab} setTab={setTab} history={history} currentSessionId={sessionId} onOpenSession={openSession} onRefreshHistory={loadHistory} historyBusy={historyBusy}/>}
         <div className="aw-thread" ref={thread} hidden={showTools} aria-live="polite" onScroll={event => {
@@ -410,8 +411,8 @@ export default function AgentPage({ api, expanded, setExpanded, onOpenSettings, 
         }}>
           {!runs.length && <div className="aw-empty">
             <span className="aw-empty-icon"><ShieldCheck size={24}/></span>
-            <strong>交给 Agent 一个 NAS 运维任务</strong>
-            <p>它会先读取状态、按需调用工具；任何高风险写操作都会先给出预览，等你批准后才执行。试试：</p>
+            <strong>{t("交给 Agent 一个 NAS 运维任务")}</strong>
+            <p>{t("它会先读取状态、按需调用工具；任何高风险写操作都会先给出预览，等你批准后才执行。试试：")}</p>
             <div className="aw-examples">{examples.map(example => <button type="button" key={example} className="aw-example" onClick={() => send(example)} disabled={sessionBusy || !configured}>{example}<ArrowUpRight size={13}/></button>)}</div>
           </div>}
           {runs.map(run => <RunCard key={run.id} run={run} approverBusy={approvingId === run.id} onDecide={decide}/>)}
@@ -419,15 +420,15 @@ export default function AgentPage({ api, expanded, setExpanded, onOpenSettings, 
         {error && <div className="form-error aw-error" role="alert">{error}</div>}
     </div>
         <form className="aw-composer" hidden={docked} onSubmit={submitMessage}>
-          <button ref={toggle} type="button" className="icon-button agent-dock-toggle" aria-controls="agent-dock-panel" aria-expanded={expanded} aria-label={expanded ? '收起 Agent' : '展开 Agent'} title={expanded ? '收起 Agent' : '展开 Agent'} onClick={() => setExpanded(!expanded)}><MessageSquare size={16}/></button>
+          <button ref={toggle} type="button" className="icon-button agent-dock-toggle" aria-controls="agent-dock-panel" aria-expanded={expanded} aria-label={expanded ? t("收起 Agent") : t("展开 Agent")} title={expanded ? t("收起 Agent") : t("展开 Agent")} onClick={() => setExpanded(!expanded)}><MessageSquare size={16}/></button>
           {awaitingApproval
-            ? <button type="button" className="agent-dock-approval" onClick={openApproval}><ShieldAlert size={16}/>查看待审批任务<ArrowUpRight size={14}/></button>
+            ? <button type="button" className="agent-dock-approval" onClick={openApproval}><ShieldAlert size={16}/>{t("查看待审批任务")}<ArrowUpRight size={14}/></button>
             : <>
-              <textarea ref={composer} aria-label="让 Agent 排查容器、部署应用或安排自动更新" value={input} onChange={event => setInput(event.target.value)} onKeyDown={onComposerKey} placeholder={sessionBusy ? 'Agent 正在执行…' : composerExample} maxLength={8000} rows={expanded ? 2 : 1} readOnly={sessionBusy}/>
-              <button type="submit" className="primary-button" aria-label="发送任务" title="发送任务（Enter）" disabled={sessionBusy || !input.trim() || !configured}>{sessionBusy ? <Loader2 size={16} className="spin"/> : <Send size={16}/>}</button>
+              <textarea ref={composer} aria-label={t("让 Agent 排查容器、部署应用或安排自动更新")} value={input} onChange={event => setInput(event.target.value)} onKeyDown={onComposerKey} placeholder={sessionBusy ? t("Agent 正在执行…") : composerExample} maxLength={8000} rows={expanded ? 2 : 1} readOnly={sessionBusy}/>
+              <button type="submit" className="primary-button" aria-label={t("发送任务")} title={t("发送任务（Enter）")} disabled={sessionBusy || !input.trim() || !configured}>{sessionBusy ? <Loader2 size={16} className="spin"/> : <Send size={16}/>}</button>
             </>}
         </form>
-    {!docked && <button type="button" className="agent-dock-hide" aria-label="将 Agent 收到右侧" title="收到右侧" onClick={() => {
+    {!docked && <button type="button" className="agent-dock-hide" aria-label={t("将 Agent 收到右侧")} title={t("收到右侧")} onClick={() => {
       setExpanded(false)
       setDocked(true)
       requestAnimationFrame(() => edge.current?.focus())
