@@ -1,36 +1,32 @@
 # Dockdog
 
-Dockdog is a lightweight Docker management console for NAS systems. It brings containers, Compose projects, images, volumes, networks, ports, and automation into one web interface, and an Agent-native control plane: NAS operations are exposed as tools, orchestrated by an OpenAI-compatible model, gated by human approval for high-risk writes, and auditable end to end. External Agents can drive the same capabilities with a bearer token.
-
 [简体中文](README.md)
+
+**Open your NAS apps and manage the containers behind them.**
+
+Dockdog is a self-hosted dashboard for your NAS or home server. Keep your music library, photos, and everyday services in one launcher. When you need to deploy an app, check a log, or schedule an update, the controls are right there.
+
+[Quick start](#quick-start) · [Screenshots](#screenshots)
+
+## What You Can Do
+
+- **Keep your favorite apps handy.** Search, group, and pin your services in a launcher you can make your own.
+- **Deploy from a template.** Choose an app and adjust its ports and data folders. Dockdog flags port conflicts and mounts that need your confirmation before deploying.
+- **See how your services are running.** Check container status, resource usage, and logs from the browser.
+- **Schedule routine work.** Set up image updates, container restarts, and backups.
+- **Ask the Agent in plain language.** Open the Agent from the bottom of any management page to check logs, prepare a deployment, or set up an update. High-risk changes require your approval.
 
 ## Screenshots
 
-### Light theme
+![Dockdog container overview](docs/screenshots/container-overview.png)
 
-| Compose Projects | Agent Deployment |
+| Agent conversation | Image management |
 | --- | --- |
-| ![Compose projects page](docs/screenshots/compose-projects.png) | ![Agent deployment page](docs/screenshots/agent-deployment.png) |
+| ![Agent inspecting containers](docs/screenshots/agent-conversation.png) | ![Image management](docs/screenshots/image-management.png) |
 
-### Dark theme
-
-| Compose Projects | Agent Deployment |
+| Automation | Settings |
 | --- | --- |
-| ![Compose projects page in dark theme](docs/screenshots/compose-projects-dark.png) | ![Agent deployment page in dark theme](docs/screenshots/agent-deployment-dark.png) |
-
-## Features
-
-- View container status, resource usage, images, volumes, and networks
-- Create, edit, import, export, deploy, and roll back Compose projects
-- Validate Compose files, port conflicts, health checks, and host bind mounts before deployment
-- Track and reserve ports to help detect Compose conflicts
-- Pull images asynchronously, inspect container logs, and open a container shell
-- Schedule image updates, container restarts, Docker volume backups, and directory backups
-- Agent-native control plane with 15 governed tools for status queries, container and project actions, Compose preflight, deployment, and removal
-- Model orchestration through OpenAI-compatible function calling, with mandatory human approval for high-risk writes, automatic argument redaction, and run auditing
-- `/api/agent/*` APIs for external Agents, authenticated by a browser session, the `DOCKDOG_AGENT_TOKEN` bearer token (discover and invoke, never approve), or the `DOCKDOG_AGENT_APPROVAL_TOKEN` bearer token (view and approve only)
-- Agent workbench as the default home page, alongside the application launcher and all existing management pages
-- Keep frequently used NAS service links in an application launcher
+| ![Scheduled tasks](docs/screenshots/automation.png) | ![Dockdog settings](docs/screenshots/settings.png) |
 
 ## Quick Start
 
@@ -220,7 +216,7 @@ The authoritative argument JSON Schema always comes from the running instance: `
 
 ### Agent workbench
 
-The home page now opens the Agent workbench by default: the left side is the conversation with the Agent (tool-step timeline, expandable redacted arguments, impact previews and results, approval cards), and the right side shows the capability catalog, external Agent connection details, and conversation history. For every `DOCKDOG_SECRET_*` placeholder in a call that still needs a value, the approval card renders a password field whose value stays in browser component state and is submitted with the approval. When updating a project, placeholders that can reuse the project's saved configuration are listed under “将沿用项目当前保存的密钥”; no plaintext is shown and nothing needs to be re-entered. When no model is configured, a guide links straight to “Settings → Agent Model”.
+Open the Agent from the input bar at the bottom of the page. The conversation shows progress, change previews, and approval cards. The panel menu provides conversation history and the tool catalog. Enter any required secrets in the approval card, or reuse saved secrets when updating a project. To get started, configure a model under Settings → Agent Model.
 
 The model name and endpoint come from the settings page or the `DOCKDOG_AI_MODEL` and `DOCKDOG_AI_BASE_URL` environment variables; the API key is supplied only through the server-side `DOCKDOG_AI_API_KEY` environment variable. The former “Agent Deployment” form chat is no longer the default entry point.
 

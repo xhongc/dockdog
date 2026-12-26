@@ -204,7 +204,7 @@ function Capabilities({ manifest, tab, setTab, history, currentSessionId, onOpen
   </aside>
 }
 
-export default function AgentPage({ api, expanded, setExpanded, onOpenSettings }) {
+export default function AgentPage({ api, expanded, setExpanded, onOpenSettings, onLauncher }) {
   const [manifest, setManifest] = useState(null)
   const [manifestError, setManifestError] = useState('')
   const [sessionId, setSessionId] = useState(savedSessionId)
@@ -223,7 +223,10 @@ export default function AgentPage({ api, expanded, setExpanded, onOpenSettings }
   const toggle = useRef(null)
   const composer = useRef(null)
   const edge = useRef(null)
-  const [docked, setDocked] = useState(false)
+  const [docked, setDocked] = useState(onLauncher)
+  useEffect(() => {
+    if (onLauncher && !expanded) setDocked(true)
+  }, [onLauncher])
   const [showTools, setShowTools] = useState(false)
 
   useEffect(() => {

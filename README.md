@@ -1,36 +1,32 @@
 # Dockdog
 
-一个面向 NAS 的 Docker 管理控制台。Dockdog 将容器、Compose 项目、镜像、数据卷、网络、端口和自动化任务集中到一个轻量 Web 界面中，并内置 Agent Native 控制面：把 NAS 运维能力工具化，由 OpenAI 兼容模型编排，高风险写操作必须经过人工审批，全程可审计，也可被外部 Agent 通过 Bearer Token 调用。
-
 [English](README.en.md)
+
+**打开你的 NAS 应用，管理背后的容器。**
+
+Dockdog 是给 NAS 和家庭服务器用的自托管控制台。把音乐库、照片库和常用服务收藏在应用导航里。要部署新应用、查看容器日志或安排自动更新时，在同一个页面就能找到入口。
+
+[快速开始](#快速开始) · [界面预览](#界面预览)
+
+## 你可以用 Dockdog 做什么
+
+- **把常用应用放在首页。** 搜索和收藏 NAS 服务，按用途分组，也可以换上自己的背景。
+- **从模板部署应用。** 选一个模板，调整端口和数据目录。Dockdog 会在部署前提示端口冲突和需要确认的挂载。
+- **查看服务运行情况。** 看哪些容器在运行、占用多少资源，遇到问题可以直接查看日志。
+- **把重复的事交给计划任务。** 定期检查镜像更新、重启容器或备份数据。
+- **用自然语言交代任务。** 在任意管理页面打开底部的 Agent，问它查日志、准备部署或安排更新。高风险操作会先请你确认。
 
 ## 界面预览
 
-### 浅色主题
+![Dockdog 容器概览](docs/screenshots/container-overview.png)
 
-| Compose 项目 | Agent 部署 |
+| Agent 对话 | 镜像管理 |
 | --- | --- |
-| ![Compose 项目页面](docs/screenshots/compose-projects.png) | ![Agent 部署页面](docs/screenshots/agent-deployment.png) |
+| ![Agent 查看容器详情](docs/screenshots/agent-conversation.png) | ![镜像管理](docs/screenshots/image-management.png) |
 
-### 暗色主题
-
-| Compose 项目 | Agent 部署 |
+| 自动化任务 | 设置 |
 | --- | --- |
-| ![Compose 项目暗色主题](docs/screenshots/compose-projects-dark.png) | ![Agent 部署暗色主题](docs/screenshots/agent-deployment-dark.png) |
-
-## 功能
-
-- 查看容器状态、资源统计、镜像、数据卷和网络
-- 创建、编辑、导入、导出、部署和回滚 Compose 项目
-- 在部署前校验 Compose 配置、端口冲突、健康检查和宿主机目录挂载
-- 管理端口占用与预约，辅助发现 Compose 部署冲突
-- 异步镜像拉取、容器日志和容器内终端
-- 定时镜像更新、容器重启、Docker 数据卷备份和目录备份
-- Agent Native 控制面：15 个受控工具覆盖状态查询、容器与项目操作、Compose 预检、部署与卸载
-- 模型通过 OpenAI 兼容 function calling 编排工具，高风险写操作必须经人工审批，参数自动脱敏并记录运行审计
-- 开放 `/api/agent/*` 接口，支持浏览器会话、`DOCKDOG_AGENT_TOKEN`（发现与调用能力，不能审批）或 `DOCKDOG_AGENT_APPROVAL_TOKEN`（仅查看与审批）Bearer Token，供外部 Agent 直接发现和调用能力
-- 默认首页为 Agent 工作台，同时保留应用导航与全部传统管理页面
-- 应用导航页，可集中保存 NAS 服务入口
+| ![自动化任务](docs/screenshots/automation.png) | ![Dockdog 设置](docs/screenshots/settings.png) |
 
 ## 快速开始
 
@@ -222,7 +218,7 @@ Dockdog 现在首先是一个可被模型和外部 Agent 驱动的 NAS Docker �
 
 ### Agent 工作台
 
-首页默认打开 Agent 工作台：左侧是与 Agent 的对话（工具步骤时间线、可展开的脱敏参数、影响预览与结果、审批卡片），右侧是能力目录、外部 Agent 接入说明和历史会话。审批卡片会为调用参数中每个仍需填写的 `DOCKDOG_SECRET_*` 占位符渲染密码输入框，值只保存在浏览器组件状态里并随审批提交；更新已有项目时，可从项目已保存配置沿用的占位符显示在“将沿用项目当前保存的密钥”列表中，不显示明文、无需重新填写。模型未配置时会显示引导，可直接跳到“设置 → Agent 模型”。
+从页面底部的 Agent 输入栏展开会话。回复中可以查看工具执行步骤、变更预览和审批卡片，面板菜单提供历史会话和能力目录。审批所需的密钥可在卡片中填写，更新项目时也可以沿用已经保存的密钥。首次使用可在「设置 → Agent 模型」中完成配置。
 
 模型名称和地址来自设置页或环境变量 `DOCKDOG_AI_MODEL`、`DOCKDOG_AI_BASE_URL`，API Key 只通过服务端环境变量 `DOCKDOG_AI_API_KEY` 提供。旧的“Agent 部署”表单对话已不再是默认入口。
 

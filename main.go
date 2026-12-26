@@ -1848,6 +1848,13 @@ func api(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.TrimPrefix(path, "/jobs/")
 		if item, ok := getJob(id); ok {
+			if r.URL.Query().Get("access") == "1" && item.Kind == "compose-deploy" && item.Status == "succeeded" {
+				jsonResponse(w, struct {
+					*job
+					AccessURLs []string `json:"accessUrls"`
+				}{item, projectAccessURLs(item.Project, r.Context())}, http.StatusOK)
+				return
+			}
 			jsonResponse(w, item, http.StatusOK)
 		} else {
 			jsonResponse(w, map[string]string{"error": "任务不存在或已过期"}, http.StatusNotFound)

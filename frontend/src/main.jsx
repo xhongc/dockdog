@@ -1,6 +1,6 @@
 import { StrictMode, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, ArrowDownToLine, ArrowUpRight, Box, Check, CircleHelp, Clock3, Container, Copy, FileCode2, GripVertical, HardDrive, Image, Info, KeyRound, LayoutDashboard, Lightbulb, LockKeyhole, LogOut, Menu, Moon, Network, Pencil, Play, Plus, RefreshCw, Search, Server, Settings2, Square, Terminal, TerminalSquare, Trash2, UserRound, X, WandSparkles } from 'lucide-react'
+import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, Check, CircleHelp, Clock3, Container, Copy, FileCode2, GripVertical, HardDrive, Image, Info, KeyRound, LayoutDashboard, Lightbulb, LockKeyhole, LogOut, Menu, Moon, Network, Pencil, Play, Plus, RefreshCw, Search, Server, Settings2, Square, Star, Terminal, TerminalSquare, Trash2, UserRound, X, WandSparkles } from 'lucide-react'
 import AgentPage from './AgentPage.jsx'
 import dockdogLogo from './dockdog-logo.svg'
 import './styles.css'
@@ -31,6 +31,7 @@ const viewFromPath = () => {
 function App() {
   const [containers, setContainers] = useState([]), [resourceStats, setResourceStats] = useState({}), [engineError, setEngineError] = useState(''), [loading, setLoading] = useState(true)
   const [theme, setTheme] = useState(savedTheme)
+  const [launcherDraft, setLauncherDraft] = useState(null)
   const [view, setCurrentView] = useState(viewFromPath), [query, setQuery] = useState(''), [containerFilter, setContainerFilter] = useState('running'), [compose, setCompose] = useState(null), [deployReturn, setDeployReturn] = useState('overview'), [agentOpen, setAgentOpen] = useState(false), [logs, setLogs] = useState(null), [terminal, setTerminal] = useState(null), [toast, setToast] = useState('')
   const [authRequired, setAuthRequired] = useState(true), [authenticated, setAuthenticated] = useState(false), [sessionReady, setSessionReady] = useState(false), [dockerVersion, setDockerVersion] = useState(''), [storage, setStorage] = useState(null), [containerDetails, setContainerDetails] = useState(null), [containerActionBusy, setContainerActionBusy] = useState(false)
   const load = async () => { try { const [data, resources] = await Promise.all([api('/api/summary'), api('/api/stats')]); setContainers(data.containers || []); setResourceStats(resources.stats || {}); setEngineError(data.error || '') } catch (error) { setEngineError(error.message) } finally { setLoading(false) } }
@@ -60,7 +61,7 @@ function App() {
   const openDeploy = initial => { setDeployReturn(view); setCompose(initial || { name: 'dockdog-app', yaml: templates[0].compose }); setView('deploy') }
   if (!sessionReady) return <div className="login-shell" role="status">正在连接 Dockdog…</div>
   if (authRequired && !authenticated) return <Login onSuccess={() => { setAuthenticated(true); boot() }} />
-  return <>{view === 'launcher' ? <AppLauncher openConsole={() => setView('overview')} theme={theme} setTheme={setTheme} />
+  return <>{view === 'launcher' ? <AppLauncher initialDraft={launcherDraft} clearInitialDraft={() => setLauncherDraft(null)} openConsole={() => setView('overview')} theme={theme} setTheme={setTheme} />
     : <div className="app-shell">
     <Sidebar view={view} setView={setView} storage={storage} logout={logout} theme={theme} setTheme={setTheme} />
     <main className="content"><header className="topbar"><div className="mobile-brand"><img className="brand-mark brand-logo" src={dockdogLogo} alt=""/><strong>dockdog</strong></div><div className="crumb"><span className="muted">本地 NAS</span><span>/</span><strong>{{overview:'运行概览',templates:'应用模板',compose:'Compose 项目',images:'镜像',volumes:'数据卷',networks:'网络',ports:'端口管理',registries:'仓库凭据',updates:'自动化任务',settings:'设置',deploy:'部署应用'}[view]}</strong></div><div className="top-actions"><span className={`connection ${engineError ? 'offline' : ''}`}><i />{engineError ? 'Docker 未连接' : `Docker ${dockerVersion || '已连接'}`}</span><ThemeToggle theme={theme} setTheme={setTheme}/><select className="mobile-view-select" aria-label="选择页面" value={view === 'deploy' ? 'overview' : view} onChange={e => setView(e.target.value)}><option value="launcher">应用导航</option><option value="overview">容器</option><option value="templates">应用模板</option><option value="compose">Compose 项目</option><option value="images">镜像</option><option value="volumes">数据卷</option><option value="networks">网络</option><option value="ports">端口管理</option><option value="registries">仓库</option><option value="updates">自动化任务</option><option value="settings">设置</option></select><details className="profile-menu"><summary aria-label="账户菜单"><UserRound size={19}/></summary><div className="profile-dropdown"><button onClick={() => setView('settings')}><Settings2 size={16}/>设置</button><button><CircleHelp size={16}/>帮助文档</button></div></details></div></header>
@@ -72,20 +73,42 @@ function App() {
       {view === 'registries' && <RegistryPage />}
       {view === 'updates' && <UpdatesPage />}
       {view === 'settings' && <SettingsPage />}
-      {view === 'deploy' && <DeployPage initial={compose || { name: 'dockdog-app', yaml: templates[0].compose }} close={() => setView(deployReturn)} done={() => { setCompose(null); setView('compose'); setToast('应用已部署'); load() }} />}
+      {view === 'deploy' && <DeployPage initial={compose || { name: 'dockdog-app', yaml: templates[0].compose }} close={() => setView(deployReturn)} done={() => { setCompose(null); setView('compose'); setToast('应用已部署'); load() }} openLauncher={draft => { setLauncherDraft(draft); setView('launcher'); load() }} />}
     </main>
     {logs && <LogsModal logs={logs} close={() => setLogs(null)} />}
     {containerDetails && <Modal close={() => setContainerDetails(null)}><div className="modal-title"><div><p className="eyebrow">CONTAINER DETAILS</p><h2>{containerDetails.name}</h2></div><button className="icon-button" aria-label="关闭详情" onClick={() => setContainerDetails(null)}><X size={17}/></button></div><div className="container-detail-actions">{containerDetails.status === 'running' ? <><button className="secondary-button" disabled={containerActionBusy} onClick={() => operateContainer('stop')}><Square size={14}/>停止</button><button className="secondary-button" disabled={containerActionBusy} onClick={() => operateContainer('pause')}>暂停</button></> : containerDetails.status === 'paused' ? <button className="secondary-button" disabled={containerActionBusy} onClick={() => operateContainer('unpause')}><Play size={14}/>继续</button> : <button className="secondary-button" disabled={containerActionBusy} onClick={() => operateContainer('start')}><Play size={14}/>启动</button>}<button className="secondary-button" disabled={containerActionBusy} onClick={() => operateContainer('restart')}><RefreshCw size={14}/>重启</button><button className="secondary-button danger" disabled={containerActionBusy} onClick={() => operateContainer('kill')}>强制终止</button></div><dl className="container-detail-grid"><div><dt>镜像</dt><dd>{containerDetails.image}</dd></div><div><dt>状态</dt><dd>{containerDetails.status}</dd></div><div><dt>创建时间</dt><dd>{new Date(containerDetails.created).toLocaleString()}</dd></div><div><dt>重启次数</dt><dd>{containerDetails.restartCount}</dd></div><div><dt>重启策略</dt><dd>{containerDetails.restartPolicy || '未设置'}</dd></div><div><dt>Compose 项目</dt><dd>{containerDetails.labels?.['com.docker.compose.project'] || '独立容器'}</dd></div></dl><section className="container-detail-section"><h3>环境变量</h3>{containerDetails.environment?.length ? <div className="container-detail-list">{containerDetails.environment.map(value => <code key={value}>{value}</code>)}</div> : <p>没有环境变量</p>}</section><section className="container-detail-section"><h3>挂载</h3>{containerDetails.mounts?.length ? <div className="container-detail-list">{containerDetails.mounts.map((mount, index) => <code key={`${mount.Source}-${index}`}>{mount.Type}: {mount.Source} → {mount.Destination}{mount.RW === false ? '（只读）' : ''}</code>)}</div> : <p>没有挂载</p>}</section><section className="container-detail-section"><h3>网络</h3><pre className="resource-detail-json">{JSON.stringify(containerDetails.networks, null, 2)}</pre></section></Modal>}
     {terminal && <TerminalModal container={terminal} close={() => setTerminal(null)} />}
     {toast && <div className="toast" onClick={() => setToast('')}><Activity size={16}/>{toast}<X size={15}/></div>}
     </div>}
-    <AgentPage api={api} expanded={agentOpen} setExpanded={setAgentOpen} onOpenSettings={() => { setAgentOpen(false); setView('settings') }} />
+    <AgentPage api={api} expanded={agentOpen} setExpanded={setAgentOpen} onLauncher={view === 'launcher'} onOpenSettings={() => { setAgentOpen(false); setView('settings') }} />
   </>
 }
 
 function Login({ onSuccess }) { const [password, setPassword] = useState(''), [error, setError] = useState(''), [saving, setSaving] = useState(false); const submit = async e => { e.preventDefault(); setSaving(true); setError(''); try { await api('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) }); onSuccess() } catch (e) { setError(e.message) } finally { setSaving(false) } }; return <div className="login-shell"><form className="login-card" onSubmit={submit}><img className="brand-mark brand-logo" src={dockdogLogo} alt=""/><p className="eyebrow">DOCKDOG / LOCAL NAS</p><h1>欢迎回来。</h1><label>管理员密码<div className="password-input"><LockKeyhole size={15}/><input type="password" autoFocus value={password} onChange={e => setPassword(e.target.value)} placeholder="输入密码" /></div></label>{error && <div className="form-error">{error}</div>}<button className="primary-button" disabled={saving}>{saving ? '验证中…' : '进入控制台'} <ArrowUpRight size={15}/></button></form></div> }
 
 const launcherStorageKey = 'dockdog.launcher.apps.v1'
+function LauncherIcon({ app, icons }) {
+  const Icon = icons?.get(app.iconName) || Box
+  return app.icon ? <img src={app.icon} alt=""/> : <Icon size={22} aria-hidden="true"/>
+}
+
+function LauncherIconPicker({ icons, error, selected, onSelect }) {
+  const [query, setQuery] = useState('')
+  const [limit, setLimit] = useState(72)
+  const term = query.trim().toLowerCase().replace(/\s+/g, '-')
+  const matches = icons ? [...icons].filter(([name]) => name.includes(term)) : []
+  return <>
+    <input type="search" aria-label="搜索 Lucide 图标" placeholder="搜索图标名称" value={query} onChange={event => { setQuery(event.target.value); setLimit(72) }}/>
+    <div className="launcher-icon-options" role="group" aria-label="选择应用图标">
+      {[['', Box], ...matches.slice(0, limit)].map(([name, Icon]) => <button type="button" key={name} className="icon-button" title={name || '默认'} aria-label={name || '默认'} aria-pressed={selected === name} onClick={() => onSelect(name)}><Icon size={18}/></button>)}
+    </div>
+    {!icons && <span role="status">{error || '正在加载图标…'}</span>}
+    {icons && !matches.length && <span role="status">没有匹配的图标</span>}
+    {matches.length > limit && <button type="button" className="launcher-action" onClick={() => setLimit(limit + 72)}>显示更多</button>}
+  </>
+}
+const launcherBackgroundKey = 'dockdog.launcher.background'
+const launcherBlurKey = 'dockdog.launcher.blur'
 const defaultLauncherGroup = '常用应用'
 const webUrl = value => {
   try {
@@ -99,20 +122,77 @@ const savedLauncherState = () => {
     const apps = (Array.isArray(stored) ? stored : stored.apps || []).filter(app => app && typeof app.id === 'string' && typeof app.name === 'string' && typeof app.group === 'string' && webUrl(app.url) && (!app.icon || /^data:image\/(png|jpeg|webp);base64,/.test(app.icon)))
     const groups = [...new Set([...(Array.isArray(stored.groups) ? stored.groups : []), ...apps.map(app => app.group)].filter(group => typeof group === 'string' && group.trim()))]
     const imported = Array.isArray(stored.imported) ? stored.imported : []
-    return { apps: apps.filter(app => !imported.includes(app.id) && !app.id.startsWith('published-')), groups: groups.length ? groups : [defaultLauncherGroup] }
+    return { apps: apps.filter(app => !imported.includes(app.id) && !app.id.startsWith('published-')), groups: groups.length ? groups : [defaultLauncherGroup], favorites: Array.isArray(stored.favorites) ? stored.favorites : [] }
   } catch { return { apps: [], groups: [defaultLauncherGroup] } }
 }
 
-function AppLauncher({ openConsole, theme, setTheme }) {
+function AppLauncher({ openConsole, theme, setTheme, initialDraft, clearInitialDraft }) {
+  const [background, setBackground] = useState(() => localStorage.getItem(launcherBackgroundKey) || '')
+  const [blur, setBlur] = useState(() => Math.max(0, Math.min(32, Number(localStorage.getItem(launcherBlurKey)) || 0)))
+  const [backgroundOpen, setBackgroundOpen] = useState(false)
+  const [backgroundError, setBackgroundError] = useState('')
+  const [backgroundBusy, setBackgroundBusy] = useState(false)
   const [saved, setSaved] = useState(savedLauncherState)
   const [published, setPublished] = useState([])
   const [editing, setEditing] = useState(false)
   const [search, setSearch] = useState('')
   const [activeGroup, setActiveGroup] = useState('')
-  const [draft, setDraft] = useState(null)
+  const [draft, setDraft] = useState(() => initialDraft && { ...initialDraft, group: saved.groups[0] })
+  const [icons, setIcons] = useState(null)
+  const [iconsError, setIconsError] = useState('')
   const [groupDraft, setGroupDraft] = useState(null)
   const [renamingGroup, setRenamingGroup] = useState(null)
   const [error, setError] = useState('')
+  const searchInput = useRef(null)
+  const saveBackground = value => {
+    try {
+      if (value) localStorage.setItem(launcherBackgroundKey, value)
+      else localStorage.removeItem(launcherBackgroundKey)
+      setBackground(value)
+      setBackgroundError('')
+    } catch {
+      setBackgroundError('浏览器存储空间不足，背景未保存。')
+    }
+  }
+  const uploadBackground = event => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 2 * 1024 * 1024) {
+      setBackgroundError('请选择 2 MB 以内的 PNG、JPG 或 WebP 图片。')
+      return
+    }
+    setBackgroundBusy(true)
+    const reader = new FileReader()
+    reader.onload = async () => {
+      try {
+        const image = new window.Image()
+        image.src = reader.result
+        await image.decode()
+        saveBackground(reader.result)
+      } catch {
+        setBackgroundError('无法读取这张背景图片。')
+      } finally {
+        setBackgroundBusy(false)
+      }
+    }
+    reader.onerror = () => {
+      setBackgroundError('无法读取这张背景图片。')
+      setBackgroundBusy(false)
+    }
+    reader.readAsDataURL(file)
+  }
+  useEffect(() => { clearInitialDraft() }, [])
+  useEffect(() => {
+    const focusSearch = event => {
+      if (event.key !== '/' || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+        backgroundOpen || draft || groupDraft !== null || event.target.closest?.('input, textarea, select, [contenteditable]')) return
+      event.preventDefault()
+      searchInput.current?.focus()
+    }
+    window.addEventListener('keydown', focusSearch)
+    return () => window.removeEventListener('keydown', focusSearch)
+  }, [backgroundOpen, draft, groupDraft])
   useEffect(() => {
     let cancelled = false
     api('/api/launcher/publications').then(({ apps }) => {
@@ -123,10 +203,24 @@ function AppLauncher({ openConsole, theme, setTheme }) {
   const sharedGroups = new Set(published.map(app => app.group))
   const groups = [...new Set([...saved.groups, ...sharedGroups])]
   const apps = [...saved.apps, ...published]
-  const visibleApps = apps.filter(app => `${app.name} ${new URL(app.url).host}`.toLowerCase().includes(search.trim().toLowerCase()))
-  const saveState = (nextApps, nextGroups = saved.groups) => {
+  const needsIcons = Boolean(draft || apps.some(app => app.iconName))
+  useEffect(() => {
+    if (!needsIcons || icons) return
+    let cancelled = false
+    import('./launcherIcons.js').then(({ default: catalog }) => {
+      if (!cancelled) setIcons(catalog)
+    }).catch(() => {
+      if (!cancelled) setIconsError('无法加载 Lucide 图标目录')
+    })
+    return () => { cancelled = true }
+  }, [needsIcons, icons])
+  const query = search.trim().toLowerCase()
+  const visibleApps = apps.filter(app => `${app.name} ${app.url}`.toLowerCase().includes(query))
+  const favorites = saved.favorites || []
+  const pinnedApps = favorites.map(id => visibleApps.find(app => app.id === id)).filter(Boolean)
+  const saveState = (nextApps, nextGroups = saved.groups, nextFavorites = favorites) => {
     try {
-      const next = { ...saved, apps: nextApps, groups: nextGroups }
+      const next = { ...saved, apps: nextApps, groups: nextGroups, favorites: nextFavorites }
       localStorage.setItem(launcherStorageKey, JSON.stringify(next))
       setSaved(next)
       setError('')
@@ -135,6 +229,16 @@ function AppLauncher({ openConsole, theme, setTheme }) {
       setError('保存失败，请检查浏览器存储空间。')
       return false
     }
+  }
+  const toggleFavorite = id => saveState(saved.apps, saved.groups, favorites.includes(id) ? favorites.filter(item => item !== id) : [...favorites, id])
+  const moveFavorite = (id, direction) => {
+    const index = favorites.indexOf(id)
+    const neighbor = pinnedApps[pinnedApps.findIndex(app => app.id === id) + direction]
+    if (!neighbor) return
+    const next = [...favorites]
+    const target = next.indexOf(neighbor.id)
+    ;[next[index], next[target]] = [next[target], next[index]]
+    saveState(saved.apps, saved.groups, next)
   }
   const changePublication = async (id, changes) => {
     try {
@@ -154,9 +258,10 @@ function AppLauncher({ openConsole, theme, setTheme }) {
     const url = webUrl(draft.url)
     if (!url) { setError('请输入以 http:// 或 https:// 开头的地址。'); return }
     const next = { id: draft.id || `${Date.now()}-${Math.random().toString(36).slice(2)}`, name: draft.name.trim(), group: draft.group, url, icon: draft.icon || '' }
+    next.iconName = draft.iconName || ''
     if (!next.name || !groups.includes(next.group)) { setError('请填写应用名称并选择分组。'); return }
     if (draft.id?.startsWith('published-')) {
-      if (await changePublication(draft.id, { name: next.name, url: next.url, group: next.group })) setDraft(null)
+      if (await changePublication(draft.id, { name: next.name, url: next.url, group: next.group, iconName: next.iconName })) setDraft(null)
       return
     }
     if (saveState(draft.id ? saved.apps.map(app => app.id === draft.id ? next : app) : [...saved.apps, next], [...new Set([...saved.groups, next.group])])) setDraft(null)
@@ -193,7 +298,7 @@ function AppLauncher({ openConsole, theme, setTheme }) {
       return
     }
     const reader = new FileReader()
-    reader.onload = () => { setDraft(current => ({ ...current, icon: reader.result })); setError('') }
+    reader.onload = () => { setDraft(current => current === draft ? { ...current, icon: reader.result, iconName: '' } : current); setError('') }
     reader.onerror = () => setError('无法读取这个图标文件。')
     reader.readAsDataURL(file)
   }
@@ -203,11 +308,13 @@ function AppLauncher({ openConsole, theme, setTheme }) {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [draft])
-  return <main className="launcher">
+  return <main className={`launcher${background ? ' has-background' : ''}`}>
+    {background && <div className="launcher-wallpaper" aria-hidden="true"><img src={background} alt="" style={{ filter: `blur(${blur}px)` }}/></div>}
     <header className="launcher-header" id="launcher-header" popover="auto">
       <div className="launcher-brand"><img className="brand-mark brand-logo" src={dockdogLogo} alt=""/><strong>dockdog</strong></div>
       <div className="launcher-actions">
         <ThemeToggle theme={theme} setTheme={setTheme}/>
+        <button type="button" className="launcher-action" popoverTarget="launcher-header" popoverTargetAction="hide" onClick={() => { setBackgroundError(''); setBackgroundOpen(true) }}><Image size={16}/>背景</button>
         {editing && <><button type="button" className="launcher-action" popoverTarget="launcher-header" popoverTargetAction="hide" onClick={() => { setDraft({ name: '', url: '', group: groups[0], icon: '' }); setError('') }}><Plus size={16}/>添加应用</button><button type="button" className="launcher-action" popoverTarget="launcher-header" popoverTargetAction="hide" onClick={() => { setGroupDraft(''); setError('') }}><Plus size={16}/>添加分组</button></>}
         <button type="button" className={`launcher-action ${editing ? 'is-active' : ''}`} onClick={() => { setEditing(!editing); setDraft(null); setGroupDraft(null); setError('') }} aria-pressed={editing}><Pencil size={16}/>{editing ? '完成' : '编辑'}</button>
         <button type="button" className="launcher-action launcher-console" onClick={openConsole}><LayoutDashboard size={16}/>控制台 <ArrowUpRight size={15}/></button>
@@ -215,13 +322,27 @@ function AppLauncher({ openConsole, theme, setTheme }) {
     </header>
     <div className="launcher-body">
       <section className="launcher-intro">
-        <div><p className="eyebrow">DOCKDOG / WORKSPACE</p><h1>应用导航</h1><p>常用服务，一处直达。</p></div>
-        <div className="launcher-count"><strong>{apps.length.toString().padStart(2, '0')}</strong><span>个应用</span><button type="button" className="icon-button" popoverTarget="launcher-header" aria-label="应用导航菜单" title="应用导航菜单"><Menu size={16}/></button></div>
+        <div className="launcher-brand"><img className="brand-mark brand-logo" src={dockdogLogo} alt="Dockdog"/><h1>应用导航</h1></div>
+        <button type="button" className="icon-button" popoverTarget="launcher-header" aria-label="应用导航菜单" title="应用导航菜单"><Menu size={16}/></button>
       </section>
       <div className="launcher-tools">
-        <label className="launcher-search"><Search size={17}/><input type="search" aria-label="搜索应用" placeholder="搜索应用或地址" value={search} onChange={event => setSearch(event.target.value)}/>{search && <button type="button" aria-label="清除搜索" onClick={() => setSearch('')}><X size={15}/></button>}</label>
+        <div className="launcher-search"><Search size={17}/><input ref={searchInput} type="search" aria-label="搜索应用" placeholder="搜索应用或地址" value={search} onChange={event => setSearch(event.target.value)} onKeyDown={event => {
+          if (event.nativeEvent.isComposing) return
+          if (event.key === 'Escape') { setSearch(''); event.currentTarget.blur() }
+          if (event.key === 'Enter' && query && visibleApps.length && !editing) window.open((pinnedApps[0] || visibleApps[0]).url, '_blank', 'noopener,noreferrer')
+        }}/>{search && <button type="button" aria-label="清除搜索" onClick={() => { setSearch(''); searchInput.current?.focus() }}><X size={15}/></button>}</div>
         <div className="launcher-group-nav" aria-label="应用分组">{groups.map(group => <button type="button" className={activeGroup === group ? 'active' : ''} key={group} onClick={() => { setActiveGroup(group); document.getElementById(`launcher-group-${groups.indexOf(group)}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }}>{group}<span>{apps.filter(app => app.group === group).length}</span></button>)}</div>
       </div>
+      {pinnedApps.length > 0 && <section className="launcher-group" aria-label="收藏">
+        <div className="launcher-group-head"><div><h2>收藏</h2></div></div>
+        <div className="launcher-grid">{pinnedApps.map((app, index) => <article className="launcher-card launcher-favorite" key={app.id}>
+          <a href={app.url} target="_blank" rel="noopener noreferrer"><span className="launcher-card-icon"><LauncherIcon app={app} icons={icons}/></span><strong>{app.name}</strong><small>{new URL(app.url).host}</small></a>
+          {editing && <div className="launcher-favorite-order">
+            <button type="button" aria-label={`前移 ${app.name}`} title="前移" disabled={!index} onClick={() => moveFavorite(app.id, -1)}><ArrowLeft size={14}/></button>
+            <button type="button" aria-label={`后移 ${app.name}`} title="后移" disabled={index === pinnedApps.length - 1} onClick={() => moveFavorite(app.id, 1)}><ArrowRight size={14}/></button>
+          </div>}
+        </article>)}</div>
+      </section>}
       {error && !draft && <p className="launcher-error" role="alert">{error}</p>}
       {groupDraft !== null && <form className="launcher-group-form" onSubmit={addGroup}><label>分组名称<input autoFocus maxLength="40" value={groupDraft} onChange={event => setGroupDraft(event.target.value)} placeholder="例如影音娱乐"/></label><button type="submit" className="launcher-action launcher-console">{renamingGroup ? '保存名称' : '创建分组'}</button><button type="button" className="launcher-action" onClick={() => { setGroupDraft(null); setRenamingGroup(null) }}>取消</button></form>}
       {groups.map((group, groupIndex) => {
@@ -231,21 +352,42 @@ function AppLauncher({ openConsole, theme, setTheme }) {
           <div className="launcher-group-head"><div><h2>{group}</h2></div><div className="launcher-group-meta"><span>{items.length} 个应用</span>{editing && saved.groups.includes(group) && <><button type="button" className="launcher-group-tool" aria-label={`重命名分组 ${group}`} title="重命名分组" onClick={() => { setGroupDraft(group); setRenamingGroup(group); setError('') }}><Pencil size={14}/></button><button type="button" className="launcher-group-tool" aria-label={`删除分组 ${group}`} title="删除分组" onClick={() => deleteGroup(group)}><Trash2 size={14}/></button></>}</div></div>
           {items.length ? <div className="launcher-grid">{items.map(app => <article className={`launcher-card ${editing ? 'is-editing' : ''}`} key={app.id} draggable={editing} onDragStart={event => { event.dataTransfer.setData('text/plain', app.id); event.dataTransfer.effectAllowed = 'move' }}>
             <a href={app.url} target="_blank" rel="noopener noreferrer" aria-label={`打开 ${app.name}`} onClick={event => { if (editing) event.preventDefault() }}>
-              <span className="launcher-card-icon">{app.icon ? <img src={app.icon} alt="" /> : <Box size={22}/>}</span><strong>{app.name}</strong><small>{new URL(app.url).host}</small><ArrowUpRight className="launcher-card-arrow" size={17}/>
+              <span className="launcher-card-icon"><LauncherIcon app={app} icons={icons}/></span><strong>{app.name}</strong><small>{new URL(app.url).host}</small><ArrowUpRight className="launcher-card-arrow" size={17}/>
             </a>
+            <button type="button" className="launcher-star" title={favorites.includes(app.id) ? '取消收藏' : '收藏'} aria-label={`收藏 ${app.name}`} aria-pressed={favorites.includes(app.id)} onClick={() => toggleFavorite(app.id)}><Star size={15}/></button>
             {editing && <><span className="launcher-drag-handle" title="拖动到其他分组" aria-hidden="true"><GripVertical size={16}/></span><div className="launcher-card-tools"><label className="sr-only" htmlFor={`group-${app.id}`}>移动 {app.name} 到分组</label><select id={`group-${app.id}`} aria-label={`移动 ${app.name} 到分组`} value={app.group} onChange={event => moveToGroup(app.id, event.target.value)}>{groups.map(option => <option key={option}>{option}</option>)}</select><button type="button" onClick={() => { setDraft(app); setError('') }} aria-label={`编辑 ${app.name}`}><Pencil size={14}/></button><button type="button" onClick={() => removeApp(app.id)} aria-label={`移除 ${app.name}`}><Trash2 size={14}/></button></div></>}
           </article>)}</div> : <div className="launcher-dropzone">暂无应用</div>}
         </section>
       })}
       {!visibleApps.length && <div className="launcher-empty-state"><Search size={20}/><strong>{search ? '没有匹配的应用' : '还没有应用入口'}</strong><span>{search ? '试试应用名称或地址中的其他关键词。' : '添加常用服务地址，集中管理你的 NAS 应用。'}</span>{!search && <button type="button" className="launcher-action launcher-console" onClick={() => { setEditing(true); setDraft({ name: '', url: '', group: groups[0], icon: '' }) }}><Plus size={15}/>添加第一个应用</button>}</div>}
     </div>
+    {backgroundOpen && <dialog className="launcher-dialog launcher-background-dialog" ref={element => {
+      if (element && !element.open) element.showModal()
+    }} onClose={() => setBackgroundOpen(false)} aria-labelledby="launcher-background-title">
+      <div className="launcher-dialog-head"><h2 id="launcher-background-title">应用导航背景</h2><form method="dialog"><button type="submit" aria-label="关闭"><X size={18}/></button></form></div>
+      <label className="launcher-upload">上传图片<input type="file" accept="image/png,image/jpeg,image/webp" disabled={backgroundBusy} onChange={uploadBackground}/></label>
+      <label>背景虚化 <output>{blur} px</output><input type="range" min="0" max="32" value={blur} disabled={!background} onChange={event => {
+        const value = Number(event.target.value)
+        setBlur(value)
+        try { localStorage.setItem(launcherBlurKey, String(value)) }
+        catch { setBackgroundError('虚化已应用，浏览器未能保存设置。') }
+      }}/></label>
+      {backgroundError && <p className="launcher-error" role="alert">{backgroundError}</p>}
+      <div className="launcher-dialog-actions"><button type="button" className="launcher-action" disabled={!background || backgroundBusy} onClick={() => saveBackground('')}>恢复默认背景</button></div>
+    </dialog>}
     {draft && <div className="launcher-overlay" onMouseDown={event => { if (event.target === event.currentTarget) setDraft(null) }}><form className="launcher-dialog" onSubmit={saveDraft} role="dialog" aria-modal="true" aria-labelledby="launcher-dialog-title">
       <div className="launcher-dialog-head"><h2 id="launcher-dialog-title">{draft.id ? '编辑应用' : '添加应用'}</h2><button type="button" onClick={() => setDraft(null)} aria-label="关闭"><X size={18}/></button></div>
       <label>应用名称<input autoFocus required maxLength="60" value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} placeholder="例如 music_tag_web"/></label>
       <label>访问地址<input type="url" required value={draft.url} onChange={event => setDraft({ ...draft, url: event.target.value })} placeholder="http://nas.local:8096"/></label>
       <label>分组<select required value={draft.group} onChange={event => setDraft({ ...draft, group: event.target.value })}>{groups.map(group => <option key={group}>{group}</option>)}</select></label>
-      {!draft.id?.startsWith('published-') && <><div className="launcher-icon-field"><span>应用图标</span><div>{draft.icon ? <img src={draft.icon} alt="图标预览"/> : <span className="launcher-icon-preview"><Box size={20}/></span>}<label className="launcher-upload">上传图标<input type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadIcon}/></label>{draft.icon && <button type="button" className="launcher-action" onClick={() => setDraft({ ...draft, icon: '' })}>移除图标</button>}</div></div>
-      <p>支持 PNG、JPG、WebP，最大 256 KB。入口保存在当前浏览器。</p></>}
+      <div className="launcher-icon-field">
+        <span>应用图标</span>
+        <LauncherIconPicker icons={icons} error={iconsError} selected={draft.icon ? null : draft.iconName || ''} onSelect={iconName => setDraft({ ...draft, icon: '', iconName })}/>
+        {!draft.id?.startsWith('published-') && <div>
+          {draft.icon && <img src={draft.icon} alt="自定义图标预览"/>}
+          <label className="launcher-upload">上传图标<input type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadIcon}/></label>
+        </div>}
+      </div>
       {error && <div className="launcher-error" role="alert">{error}</div>}
       <div className="launcher-dialog-actions"><button type="button" className="launcher-action" onClick={() => setDraft(null)}>取消</button><button type="submit" className="launcher-action launcher-console">保存应用</button></div>
     </form></div>}
@@ -547,13 +689,13 @@ function ComposeInfo({ open, openAgent, containers }) {
   }
   return <div className="page"><section className="section-heading"><div><p className="eyebrow">PROJECTS</p><h1>Compose 项目</h1><p>把多个容器作为一个应用管理，部署和更新更可控。</p></div><div className="compose-heading-actions"><label className="secondary-button"><FileCode2 size={15}/>导入配置<input type="file" accept=".json,.yaml,.yml,application/json" onChange={importFile}/></label><button className="secondary-button" onClick={openAgent}><WandSparkles size={15}/>Agent 部署</button><button className="primary-button" onClick={() => open()}><FileCode2 size={15}/>新建项目</button></div></section>{message && <div className="project-message">{message}</div>}{projects?.length ? <div className="project-grid">{projects.map(project => { const imageLine = project.yaml.split('\n').find(line => line.includes('image:')) || ''; const image = imageLine.split('image:')[1]?.trim() || ''; const related = containers.filter(item => item.project === project.name); return <article className="project-card" key={project.name}><div className="project-title"><FileCode2 size={18}/><strong>{project.name}</strong></div><p>最后更新 {new Date(project.updatedAt).toLocaleString()}</p><code>{image || 'Compose 配置已保存'}</code><p className="project-relations">{related.length ? `关联容器：${related.map(item => item.name).join('、')}` : '当前没有关联容器'}</p><div className="project-actions"><button className="secondary-button" disabled={!!busy} onClick={() => edit(project.name)}>编辑</button><button className="secondary-button" disabled={!!busy} onClick={() => check(project.name, image)}>检查更新</button><button className="secondary-button" disabled={!!busy} onClick={() => action(project.name, 'start')}>启动</button><button className="secondary-button" disabled={!!busy} onClick={() => action(project.name, 'stop')}>停止</button><button className="secondary-button" disabled={!!busy} onClick={() => action(project.name, 'update')}>更新</button><button className="secondary-button" disabled={!!busy} onClick={() => action(project.name, 'rollback')}>回滚</button><a className="secondary-button" href={`/api/projects/${encodeURIComponent(project.name)}/export`}>导出</a></div></article>})}</div> : <div className="panel compose-empty"><FileCode2 size={25}/><h2>{projects === null ? '读取项目中…' : '还没有 Compose 项目'}</h2><p>通过部署器启动第一个应用，配置会保存在 Dockdog 数据目录。</p><button className="secondary-button" onClick={openAgent}>Agent 部署 <ArrowUpRight size={14}/></button></div>}</div>
 }
-function DeployPage({ initial, close, done }) {
+function DeployPage({ initial, close, done, openLauncher }) {
   const [name, setName] = useState(initial.name), [yaml, setYaml] = useState(initial.yaml), [environment, setEnvironment] = useState(initial.environment || ''), [override, setOverride] = useState(initial.override || ''), [error, setError] = useState(''), [saving, setSaving] = useState(false), [job, setJob] = useState(null)
   useEffect(() => {
     if (!job || ['succeeded', 'failed'].includes(job.status)) return undefined
     let fallback
     let closed = false
-    const apply = next => { if (closed) return; setJob(next); if (next.status === 'succeeded') { setSaving(false); setTimeout(done, 1800) } if (next.status === 'failed') { setSaving(false); setError(next.error || '部署失败') } }
+    const apply = next => { if (closed) return; setJob(next); if (next.status === 'succeeded') setSaving(false); if (next.status === 'failed') { setSaving(false); setError(next.error || '部署失败') } }
     const stream = new EventSource(`/api/jobs/${job.id}/events`)
     stream.addEventListener('job', event => { try { apply(JSON.parse(event.data)) } catch {} })
     stream.onerror = () => { stream.close(); if (fallback) return; fallback = setInterval(async () => { try { apply(await api(`/api/jobs/${job.id}`)) } catch (e) { setError(e.message) } }, 1500) }
@@ -575,10 +717,20 @@ function DeployPage({ initial, close, done }) {
     } catch (e) { setSaving(false); setError(e.message) }
   }
   const cancel = async () => { try { await api(`/api/jobs/${job.id}/cancel`, { method: 'POST' }); setError('正在取消部署并恢复原项目…') } catch (e) { setError(e.message) } }
+  const addToLauncher = async () => {
+    const result = await api(`/api/jobs/${encodeURIComponent(job.id)}?access=1`).catch(() => null)
+    const address = result?.accessUrls?.[0] ? new URL(result.accessUrls[0]) : null
+    if (address) address.hostname = location.hostname
+    openLauncher({ name: job.project || name, url: address?.href || '', icon: '' })
+  }
   return <div className="page deploy-page">
     <section className="deploy-heading"><div><p className="eyebrow">COMPOSE WORKSPACE</p><h1>部署一个 NAS 应用</h1><p>编辑 Compose 配置并部署到这台 NAS。</p></div><button className="secondary-button" onClick={close} disabled={saving}><X size={15}/>返回项目</button></section>
     {initial.templateSource && <p className="template-source"><a href={initial.templateSource} target="_blank" rel="noreferrer">查看上游配置 <ArrowUpRight size={13}/></a>{initial.templateExtras?.length > 0 && <span>上游还提供 {initial.templateExtras.join('、')}，请检查部署是否依赖这些文件。</span>}</p>}
     {job && <section className={`deploy-job ${job.status === 'failed' ? 'failed' : job.status === 'succeeded' ? 'succeeded' : ''}`} aria-live="polite"><div className="deploy-job-head"><div><span className="deploy-job-label">部署任务</span><strong>{job.step || '等待执行'}</strong></div><span className="deploy-job-state">{job.status === 'succeeded' ? '已完成' : job.status === 'failed' ? '失败' : '进行中'} · {(job.id || '').slice(0, 8)}</span>{saving && <button className="secondary-button" onClick={cancel}>取消部署</button>}</div><pre className="deploy-job-logs">{job.logs || '正在等待 Compose 输出…'}</pre></section>}
+    {job?.status === 'succeeded' && <div className="launcher-deploy-actions">
+      <button className="primary-button" onClick={addToLauncher}><Plus size={15}/>添加到应用导航</button>
+      <button className="secondary-button" onClick={done}>返回 Compose 项目</button>
+    </div>}
     <div className="deploy-form"><div className="deploy-name"><label htmlFor="project-name">项目名称</label><input id="project-name" value={name} onChange={e => setName(e.target.value)} disabled={saving}/></div><label className="deploy-yaml-label" htmlFor="compose-yaml">compose.yml</label><textarea id="compose-yaml" className="deploy-editor" value={yaml} onChange={e => setYaml(e.target.value)} spellCheck="false" disabled={saving}/>
       <details className="deploy-extra" open={initial.templateSource && initial.environment ? true : undefined}><summary>环境变量（.env）</summary><textarea aria-label="环境变量文件内容" value={environment} onChange={e => setEnvironment(e.target.value)} placeholder={'APP_PORT=8080\nDB_PASSWORD=change-me'} spellCheck="false" disabled={saving}/></details>
       <details className="deploy-extra"><summary>覆盖配置（compose.override.yml）</summary><textarea aria-label="Compose 覆盖文件内容" value={override} onChange={e => setOverride(e.target.value)} placeholder={'services:\n  web:\n    environment:\n      LOG_LEVEL: debug'} spellCheck="false" disabled={saving}/></details>

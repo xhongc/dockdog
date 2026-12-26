@@ -4,19 +4,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"sync"
 	"unicode/utf8"
 )
 
 type publishedApp struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	URL   string `json:"url"`
-	Group string `json:"group"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	URL      string `json:"url"`
+	Group    string `json:"group"`
+	IconName string `json:"iconName,omitempty"`
 }
 
 var launcherMu sync.Mutex
+var launcherIconNamePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 func changeLauncherFromArgs(raw json.RawMessage, preview, remove bool) (map[string]any, error) {
 	args, _ := argMap(raw)
@@ -83,7 +86,7 @@ func changePublishedApp(id string, changes map[string]any, preview bool) (map[st
 	if len(changes) == 0 {
 		return nil, fmt.Errorf("请选择要修改的字段")
 	}
-	fields := map[string]any{"name": current.Name, "url": current.URL, "group": current.Group}
+	fields := map[string]any{"name": current.Name, "url": current.URL, "group": current.Group, "iconName": current.IconName}
 	for field, value := range changes {
 		if _, ok := fields[field]; !ok {
 			return nil, fmt.Errorf("应用字段无效")
@@ -117,7 +120,11 @@ func launcherAppFromArgs(args map[string]any) (publishedApp, error) {
 	if group == "" {
 		group = "常用应用"
 	}
-	app := publishedApp{Name: argString(args, "name"), URL: address.String(), Group: group}
+	iconName := argString(args, "iconName")
+	if iconName != "" && (len(iconName) > 80 || !launcherIconNamePattern.MatchString(iconName)) {
+		return publishedApp{}, fmt.Errorf("应用图标无效")
+	}
+	app := publishedApp{Name: argString(args, "name"), URL: address.String(), Group: group, IconName: iconName}
 	if app.Name == "" {
 		return app, fmt.Errorf("应用名称不能为空")
 	}
