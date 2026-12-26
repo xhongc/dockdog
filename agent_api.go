@@ -121,6 +121,29 @@ func agentErrorStatus(err error) int {
 	}
 }
 
+// validateApprovalSecrets bounds and checks the secret values sent with an
+// approval. Values are validated here only; they are never logged or echoed,
+// and they live in process memory for the resumed execution only.
+func validateApprovalSecrets(secrets map[string]map[string]string) error {
+	if len(secrets) > 32 {
+		return fmt.Errorf("密钥请求包含过多调用")
+	}
+	for callID, values := range secrets {
+		if strings.TrimSpace(callID) == "" || len(values) > 32 {
+			return fmt.Errorf("密钥请求无效")
+		}
+		for name, value := range values {
+			if !agentlib.ValidSecretName(name) {
+				return fmt.Errorf("密钥占位符名称无效: %s（应形如 DOCKDOG_SECRET_NAME）", name)
+			}
+			if len(value) > 8192 || strings.ContainsRune(value, 0) {
+				return fmt.Errorf("密钥 %s 的值超过 8192 字节或包含非法字符", name)
+			}
+		}
+	}
+	return nil
+}
+
 // handleAgentAPI serves /api/agent/*. It returns false for unrelated paths.
 func handleAgentAPI(w http.ResponseWriter, r *http.Request, path string) bool {
 	if path != "/agent" && !strings.HasPrefix(path, "/agent/") {
@@ -176,7 +199,7 @@ func handleAgentAPI(w http.ResponseWriter, r *http.Request, path string) bool {
 				"startRun":       "POST /api/agent/runs  body: {\"message\":\"...\",\"sessionId\":\"optional\"}",
 				"listRuns":       "GET /api/agent/runs?sessionId=optional&limit=30",
 				"getRun":         "GET /api/agent/runs/{id}",
-				"approveRun":     "POST /api/agent/runs/{id}/approve  body: {\"decisions\":{\"callId\":true}}",
+				"approveRun":     "POST /api/agent/runs/{id}/approve  body: {\"decisions\":{\"callId\":true},\"secrets\":{\"callId\":{\"DOCKDOG_SECRET_NAME\":\"value\"}}}",
 				"approvalPolicy": "Tools with risk=high pause the run and require an explicit decision before execution.",
 			},
 			"tools": registry.Definitions(principal.Scopes),
@@ -249,7 +272,7 @@ func handleAgentAPI(w http.ResponseWriter, r *http.Request, path string) bool {
 			jsonResponse(w, map[string]any{"error": "任务请求无效"}, http.StatusBadRequest)
 			return true
 		}
-		run, err := runtime.Start(agentlib.Input{SessionID: request.SessionID, Message: request.Message, Scopes: principal.Scopes})
+		run, err := runtime.Start(agentlib.Input{SessionID: request.SessionID, Message: request.Message, Scopes: principal.Scopes, Host: r.Host})
 		if err != nil {
 			jsonResponse(w, map[string]any{"error": err.Error()}, agentErrorStatus(err))
 			return true
@@ -299,13 +322,18 @@ func handleAgentAPI(w http.ResponseWriter, r *http.Request, path string) bool {
 		}
 		if len(parts) == 2 && parts[1] == "approve" && r.Method == http.MethodPost {
 			var request struct {
-				Decisions map[string]bool `json:"decisions"`
+				Decisions map[string]bool              `json:"decisions"`
+				Secrets   map[string]map[string]string `json:"secrets"`
 			}
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&request); err != nil || len(request.Decisions) == 0 {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&request); err != nil || len(request.Decisions) == 0 || len(request.Decisions) > 32 {
 				jsonResponse(w, map[string]any{"error": "审批决定无效"}, http.StatusBadRequest)
 				return true
 			}
-			run, err := runtime.Approve(runID, request.Decisions)
+			if err := validateApprovalSecrets(request.Secrets); err != nil {
+				jsonResponse(w, map[string]any{"error": err.Error()}, http.StatusBadRequest)
+				return true
+			}
+			run, err := runtime.Approve(runID, request.Decisions, request.Secrets)
 			if err != nil {
 				body := map[string]any{"error": err.Error()}
 				if errors.Is(err, agentlib.ErrApprovalExpired) {

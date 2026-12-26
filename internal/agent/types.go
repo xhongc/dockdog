@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -52,6 +53,10 @@ type PendingCall struct {
 	Risk        Risk            `json:"risk"`
 	Arguments   json.RawMessage `json:"arguments"`
 	Preview     any             `json:"preview,omitempty"`
+	// Secrets lists the DOCKDOG_SECRET_* placeholders in the raw arguments. The
+	// workbench renders one password field per entry and posts the values back
+	// with the approval; the runtime substitutes them in memory only.
+	Secrets []string `json:"secrets,omitempty"`
 }
 
 // Run is one agent turn: a user prompt, zero or more tool calls and a final reply.
@@ -127,6 +132,11 @@ func redactValue(key string, value any) any {
 			}
 		}
 		if isSecretKey(key) {
+			if text, ok := value.(string); ok {
+				if rendered, has := redactSecretValue(text); has {
+					return rendered
+				}
+			}
 			return "[已隐藏]"
 		}
 	}
@@ -172,8 +182,104 @@ func isSecretKey(key string) bool {
 	return IsSecretKey(lower) || strings.Contains(lower, "authorization") || strings.Contains(lower, "cookie")
 }
 
-// RedactConfigText masks secret-looking assignments in YAML and .env text.
-// It is intentionally line based: Dockdog does not parse arbitrary user YAML.
+// secretPlaceholderPattern matches the placeholders a model writes where a real
+// secret is required, e.g. DOCKDOG_SECRET_DB_PASSWORD. The word boundaries keep
+// the pattern from matching inside a longer identifier.
+var (
+	secretPlaceholderPattern = regexp.MustCompile(`\bDOCKDOG_SECRET_[A-Z0-9_]+\b`)
+	validSecretNamePattern   = regexp.MustCompile(`^DOCKDOG_SECRET_[A-Z0-9_]+$`)
+)
+
+// ValidSecretName reports whether name is a well-formed secret placeholder.
+func ValidSecretName(name string) bool {
+	return len(name) <= 80 && validSecretNamePattern.MatchString(name)
+}
+
+// SecretPlaceholders returns the distinct DOCKDOG_SECRET_* placeholders found
+// in text, in order of first appearance. A nil result means there are none.
+func SecretPlaceholders(text []byte) []string {
+	matches := secretPlaceholderPattern.FindAll(text, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(matches))
+	names := make([]string, 0, len(matches))
+	for _, match := range matches {
+		name := string(match)
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// ApplySecrets substitutes DOCKDOG_SECRET_* placeholders in raw tool arguments
+// with values collected at approval time. Substitution works on the JSON text so
+// a placeholder can sit anywhere inside a string value (Compose YAML, .env text
+// or a plain argument); secret values are JSON-escaped. The returned slice names
+// the placeholders that still have no value. Callers must keep the result in
+// memory and never persist or echo it.
+func ApplySecrets(raw json.RawMessage, secrets map[string]string) (json.RawMessage, []string) {
+	placeholders := SecretPlaceholders(raw)
+	if len(placeholders) == 0 {
+		return raw, nil
+	}
+	missing := make([]string, 0)
+	values := make(map[string]string, len(placeholders))
+	for _, name := range placeholders {
+		value := secrets[name]
+		if strings.TrimSpace(value) == "" {
+			missing = append(missing, name)
+			continue
+		}
+		values[name] = value
+	}
+	if len(values) == 0 {
+		return raw, missing
+	}
+	var escapeErr error
+	substituted := secretPlaceholderPattern.ReplaceAllStringFunc(string(raw), func(name string) string {
+		value, ok := values[name]
+		if !ok {
+			return name
+		}
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			escapeErr = err
+			return name
+		}
+		return string(encoded[1 : len(encoded)-1])
+	})
+	if escapeErr != nil {
+		return raw, placeholders
+	}
+	return json.RawMessage(substituted), missing
+}
+
+// redactSecretValue keeps DOCKDOG_SECRET_* placeholders visible while hiding
+// everything else. The original text is preserved only when it consists of
+// placeholders and harmless wrapper syntax (quotes, ${...}, whitespace).
+func redactSecretValue(value string) (string, bool) {
+	placeholders := SecretPlaceholders([]byte(value))
+	if len(placeholders) == 0 {
+		return "", false
+	}
+	rest := value
+	for _, name := range placeholders {
+		rest = strings.ReplaceAll(rest, name, "")
+	}
+	rest = strings.NewReplacer(`"`, "", `'`, "", "${", "", "}", "", " ", "", "\t", "", "\r", "").Replace(rest)
+	if rest == "" {
+		return strings.TrimSpace(value), true
+	}
+	return strings.Join(placeholders, ", "), true
+}
+
+// RedactConfigText masks secret-looking assignments in YAML and .env text while
+// preserving DOCKDOG_SECRET_* placeholders so the model and the approval card
+// can still see which secrets a call needs. It is intentionally line based:
+// Dockdog does not parse arbitrary user YAML.
 func RedactConfigText(text string) string {
 	lines := strings.Split(text, "\n")
 	for index, line := range lines {
@@ -186,16 +292,24 @@ func RedactConfigText(text string) string {
 			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "- "))
 		}
 		if strings.Contains(trimmed, "=") && (!strings.Contains(trimmed, ":") || strings.Index(trimmed, "=") < strings.Index(trimmed, ":")) {
-			key, _, _ := strings.Cut(trimmed, "=")
+			key, value, _ := strings.Cut(trimmed, "=")
 			if IsSecretKey(key) {
-				lines[index] = indent + strings.TrimSpace(key) + `="[已隐藏]"`
+				if rendered, ok := redactSecretValue(strings.TrimSpace(value)); ok {
+					lines[index] = indent + strings.TrimSpace(key) + "=" + rendered
+				} else {
+					lines[index] = indent + strings.TrimSpace(key) + `="[已隐藏]"`
+				}
 			}
 			continue
 		}
 		if strings.Contains(trimmed, ":") {
-			key, _, _ := strings.Cut(trimmed, ":")
+			key, value, _ := strings.Cut(trimmed, ":")
 			if IsSecretKey(key) {
-				lines[index] = indent + strings.TrimSpace(key) + `: "[已隐藏]"`
+				if rendered, ok := redactSecretValue(strings.TrimSpace(value)); ok {
+					lines[index] = indent + strings.TrimSpace(key) + ": " + rendered
+				} else {
+					lines[index] = indent + strings.TrimSpace(key) + `: "[已隐藏]"`
+				}
 			}
 		}
 	}

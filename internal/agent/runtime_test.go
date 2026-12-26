@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -240,10 +241,10 @@ func TestRuntimePausesForApprovalAndKeepsSecretsOutOfPersistence(t *testing.T) {
 	if _, err := runtime.Start(Input{SessionID: run.SessionID, Message: "再来一次", Scopes: AllScopes()}); !errors.Is(err, ErrSessionBusy) {
 		t.Fatalf("busy session accepted concurrent start: %v", err)
 	}
-	if _, err := runtime.Approve(run.ID, map[string]bool{}); !errors.Is(err, ErrInvalidApproval) {
+	if _, err := runtime.Approve(run.ID, map[string]bool{}, nil); !errors.Is(err, ErrInvalidApproval) {
 		t.Fatalf("incomplete decisions accepted: %v", err)
 	}
-	if _, err := runtime.Approve(run.ID, map[string]bool{"call-danger": true}); err != nil {
+	if _, err := runtime.Approve(run.ID, map[string]bool{"call-danger": true}, nil); err != nil {
 		t.Fatal(err)
 	}
 	finished := waitForRun(t, runtime, run.ID, func(item *Run) bool { return IsTerminal(item.Status) })
@@ -288,7 +289,7 @@ func TestRuntimeRejectedApprovalDoesNotExecuteTool(t *testing.T) {
 	})
 	run, _ := runtime.Start(Input{Message: "停止服务", Scopes: AllScopes()})
 	waitForRun(t, runtime, run.ID, func(item *Run) bool { return item.Status == StatusAwaitingApproval })
-	if _, err := runtime.Approve(run.ID, map[string]bool{"call-stop": false}); err != nil {
+	if _, err := runtime.Approve(run.ID, map[string]bool{"call-stop": false}, nil); err != nil {
 		t.Fatal(err)
 	}
 	finished := waitForRun(t, runtime, run.ID, func(item *Run) bool { return IsTerminal(item.Status) })
@@ -347,7 +348,7 @@ func TestApprovalExpiresWhenRuntimeRestarts(t *testing.T) {
 	waitForRun(t, first, run.ID, func(item *Run) bool { return item.Status == StatusAwaitingApproval })
 
 	restarted := NewRuntime(store, registry, func() (Model, string, error) { return model, "fake-model", nil })
-	if _, err := restarted.Approve(run.ID, map[string]bool{"call-1": true}); !errors.Is(err, ErrApprovalExpired) {
+	if _, err := restarted.Approve(run.ID, map[string]bool{"call-1": true}, nil); !errors.Is(err, ErrApprovalExpired) {
 		t.Fatalf("approval after restart = %v", err)
 	}
 }
@@ -382,5 +383,185 @@ func TestOpenAIClientSendsToolsAndParsesToolCalls(t *testing.T) {
 	})
 	if _, err := client.Chat(context.Background(), ChatRequest{Messages: []Message{{Role: "user", Content: "hi"}}}); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("HTTP error was not surfaced: %v", err)
+	}
+}
+
+func TestSecretPlaceholderRedactionAndSubstitution(t *testing.T) {
+	if !ValidSecretName("DOCKDOG_SECRET_DB_PASSWORD") || ValidSecretName("DOCKDOG_SECRET_db") || ValidSecretName("password") || ValidSecretName("DOCKDOG_SECRET_"+strings.Repeat("A", 80)) {
+		t.Fatal("ValidSecretName accepted invalid placeholder names or rejected valid ones")
+	}
+	raw := json.RawMessage(`{"name":"db","environment":"MYSQL_ROOT_PASSWORD=DOCKDOG_SECRET_DB_PASSWORD\nMYSQL_PASSWORD=${DOCKDOG_SECRET_DB_PASSWORD}\nTZ=UTC","yaml":"services:\n  db:\n    environment:\n      MYSQL_ROOT_PASSWORD: \"DOCKDOG_SECRET_DB_PASSWORD\"\n      MYSQL_PASSWORD: ${DOCKDOG_SECRET_DB_PASSWORD}\n      TZ: UTC","note":"only DOCKDOG_SECRET_TIMEOUT left"}`)
+	if got := SecretPlaceholders(raw); !slices.Equal(got, []string{"DOCKDOG_SECRET_DB_PASSWORD", "DOCKDOG_SECRET_TIMEOUT"}) {
+		t.Fatalf("SecretPlaceholders = %v", got)
+	}
+	if got := SecretPlaceholders([]byte(`MYSQL_PASSWORD=dockdog_secret_x MY_DOCKDOG_SECRET_Y DOCKDOG_SECRET_Z_lower`)); len(got) != 0 {
+		t.Fatalf("SecretPlaceholders matched non-placeholders: %v", got)
+	}
+
+	redacted := string(RedactArguments(raw))
+	for _, want := range []string{"DOCKDOG_SECRET_DB_PASSWORD", "DOCKDOG_SECRET_TIMEOUT", `MYSQL_PASSWORD=${DOCKDOG_SECRET_DB_PASSWORD}`, `"name":"db"`, "TZ=UTC"} {
+		if !strings.Contains(redacted, want) {
+			t.Fatalf("redaction dropped %q in %s", want, redacted)
+		}
+	}
+	if strings.Contains(redacted, "[已隐藏]") {
+		t.Fatalf("placeholder-only config was hidden: %s", redacted)
+	}
+
+	secret := `p@ss"w\o$r'd`
+	args, missing := ApplySecrets(raw, map[string]string{"DOCKDOG_SECRET_DB_PASSWORD": secret})
+	if !slices.Equal(missing, []string{"DOCKDOG_SECRET_TIMEOUT"}) {
+		t.Fatalf("missing placeholders = %v", missing)
+	}
+	var decoded struct {
+		Name        string `json:"name"`
+		Environment string `json:"environment"`
+		YAML        string `json:"yaml"`
+		Note        string `json:"note"`
+	}
+	if err := json.Unmarshal(args, &decoded); err != nil {
+		t.Fatalf("substituted arguments are not valid JSON: %v", err)
+	}
+	if decoded.Name != "db" || decoded.Note != "only DOCKDOG_SECRET_TIMEOUT left" {
+		t.Fatalf("unexpected substitution result: %+v", decoded)
+	}
+	wantEnv := "MYSQL_ROOT_PASSWORD=" + secret + "\nMYSQL_PASSWORD=${" + secret + "}\nTZ=UTC"
+	if decoded.Environment != wantEnv {
+		t.Fatalf("environment = %q, want %q", decoded.Environment, wantEnv)
+	}
+	if !strings.Contains(decoded.YAML, `MYSQL_ROOT_PASSWORD: "`+secret+`"`) || !strings.Contains(decoded.YAML, "MYSQL_PASSWORD: ${"+secret+"}") || !strings.Contains(decoded.YAML, "TZ: UTC") {
+		t.Fatalf("yaml = %q", decoded.YAML)
+	}
+	if encoded, _ := json.Marshal(secret); strings.Contains(string(args), "DOCKDOG_SECRET_DB_PASSWORD") || !strings.Contains(string(args), string(encoded[1:len(encoded)-1])) {
+		t.Fatalf("placeholder substitution did not happen: %s", args)
+	}
+
+	untouched, missing := ApplySecrets(raw, nil)
+	if string(untouched) != string(raw) || !slices.Equal(missing, []string{"DOCKDOG_SECRET_DB_PASSWORD", "DOCKDOG_SECRET_TIMEOUT"}) {
+		t.Fatalf("empty secrets changed arguments: %s missing=%v", untouched, missing)
+	}
+}
+
+func TestRuntimeApprovalCollectsSecretPlaceholdersAndSubstitutesInMemory(t *testing.T) {
+	const placeholder = "DOCKDOG_SECRET_DB_PASSWORD"
+	const secret = "s3cr3t-P@ssw0rd-9x"
+	model := &fakeModel{responses: []ChatResponse{
+		toolCallResponse("call-secret", "deploy_stub", `{"target":"db","password":"DOCKDOG_SECRET_DB_PASSWORD","environment":"DB_PASSWORD=DOCKDOG_SECRET_DB_PASSWORD\nTZ=UTC"}`),
+		finalResponse("部署完成。"),
+	}}
+	var got map[string]string
+	var host string
+	runtime, store := newTestRuntime(t, model, func(registry *Registry) {
+		registry.MustRegister(Tool{
+			Name: "deploy_stub", Title: "部署数据库", Description: "deploys", Risk: RiskHigh, Scope: ScopeDeploy,
+			Parameters: Object(map[string]any{
+				"target": StringProp("target"), "password": StringProp("password"), "environment": StringProp("environment"),
+			}, "target", "password"),
+			Inspect: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				execution, _ := ExecutionFromContext(ctx)
+				host = execution.Host
+				return map[string]any{"impact": "部署数据库"}, nil
+			},
+			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				execution, ok := ExecutionFromContext(ctx)
+				if !ok || execution.RunID == "" || execution.Host != "nas.local:3000" {
+					t.Errorf("tool context missing execution details: %+v", execution)
+				}
+				got = map[string]string{}
+				_ = json.Unmarshal(raw, &got)
+				return map[string]any{"ok": true}, nil
+			},
+		})
+	})
+	run, err := runtime.Start(Input{Message: "部署数据库", Scopes: AllScopes(), Host: "nas.local:3000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting := waitForRun(t, runtime, run.ID, func(item *Run) bool { return item.Status == StatusAwaitingApproval })
+	if host != "nas.local:3000" {
+		t.Fatalf("inspect did not receive the caller host: %q", host)
+	}
+	if len(waiting.Pending) != 1 || !slices.Equal(waiting.Pending[0].Secrets, []string{placeholder}) {
+		t.Fatalf("pending call secrets = %+v", waiting.Pending)
+	}
+	if !strings.Contains(string(waiting.Pending[0].Arguments), placeholder) {
+		t.Fatalf("placeholder was not preserved in pending arguments: %s", waiting.Pending[0].Arguments)
+	}
+
+	decisions := map[string]bool{"call-secret": true}
+	if _, err := runtime.Approve(run.ID, decisions, nil); !errors.Is(err, ErrInvalidApproval) {
+		t.Fatalf("approval without secrets = %v", err)
+	}
+	if _, err := runtime.Approve(run.ID, decisions, map[string]map[string]string{"call-secret": {placeholder: "   "}}); !errors.Is(err, ErrInvalidApproval) {
+		t.Fatalf("approval with blank secret = %v", err)
+	}
+	if got != nil {
+		t.Fatal("handler ran for an invalid approval")
+	}
+	still, _ := runtime.GetRun(run.ID)
+	if still.Status != StatusAwaitingApproval {
+		t.Fatalf("run left awaiting_approval after a rejected approval: %s", still.Status)
+	}
+	if _, err := runtime.Approve(run.ID, decisions, map[string]map[string]string{"call-secret": {placeholder: secret}}); err != nil {
+		t.Fatal(err)
+	}
+	finished := waitForRun(t, runtime, run.ID, func(item *Run) bool { return IsTerminal(item.Status) })
+	if finished.Status != StatusCompleted || finished.Reply != "部署完成。" {
+		t.Fatalf("approved run failed: %+v", finished)
+	}
+	if got["target"] != "db" || got["password"] != secret || got["environment"] != "DB_PASSWORD="+secret+"\nTZ=UTC" {
+		t.Fatalf("handler did not receive substituted arguments: %+v", got)
+	}
+
+	persisted, err := store.Get(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(persisted)
+	if strings.Contains(string(data), secret) {
+		t.Fatalf("persisted run leaked the secret value: %s", data)
+	}
+	if !strings.Contains(string(data), placeholder) {
+		t.Fatalf("persisted run lost the placeholder for display: %s", data)
+	}
+	model.mu.Lock()
+	defer model.mu.Unlock()
+	sent, _ := json.Marshal(model.requests)
+	if strings.Contains(string(sent), secret) {
+		t.Fatalf("secret value was sent to the model: %s", sent)
+	}
+}
+
+func TestRuntimeRejectedCallDoesNotRequireSecrets(t *testing.T) {
+	model := &fakeModel{responses: []ChatResponse{
+		toolCallResponse("call-reject", "deploy_stub", `{"password":"DOCKDOG_SECRET_DB_PASSWORD"}`),
+		finalResponse("已取消。"),
+	}}
+	executed := false
+	runtime, _ := newTestRuntime(t, model, func(registry *Registry) {
+		registry.MustRegister(Tool{
+			Name: "deploy_stub", Title: "部署", Description: "deploys", Risk: RiskHigh, Scope: ScopeDeploy,
+			Parameters: Object(map[string]any{"password": StringProp("password")}, "password"),
+			Inspect:    func(context.Context, json.RawMessage) (any, error) { return map[string]any{"impact": "部署"}, nil },
+			Handler: func(context.Context, json.RawMessage) (any, error) {
+				executed = true
+				return map[string]any{"ok": true}, nil
+			},
+		})
+	})
+	run, err := runtime.Start(Input{Message: "部署", Scopes: AllScopes()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting := waitForRun(t, runtime, run.ID, func(item *Run) bool { return item.Status == StatusAwaitingApproval })
+	if len(waiting.Pending) != 1 || !slices.Equal(waiting.Pending[0].Secrets, []string{"DOCKDOG_SECRET_DB_PASSWORD"}) {
+		t.Fatalf("pending = %+v", waiting.Pending)
+	}
+	if _, err := runtime.Approve(run.ID, map[string]bool{"call-reject": false}, nil); err != nil {
+		t.Fatalf("rejected call demanded secrets: %v", err)
+	}
+	finished := waitForRun(t, runtime, run.ID, func(item *Run) bool { return IsTerminal(item.Status) })
+	if executed || finished.Status != StatusCompleted || finished.Steps[0].Status != StepRejected {
+		t.Fatalf("rejected call outcome = executed:%v run:%+v", executed, finished)
 	}
 }

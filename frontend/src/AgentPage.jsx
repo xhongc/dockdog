@@ -81,16 +81,32 @@ function RunCard({ run, approverBusy, onDecide }) {
   </article>
 }
 
+function secretLabel(name) {
+  return name.replace(/^DOCKDOG_SECRET_/, '').replace(/_/g, ' ')
+}
+
 function ApprovalCard({ run, busy, onDecide }) {
   const [decisions, setDecisions] = useState({})
+  const [secrets, setSecrets] = useState({})
   const pendingKey = run.pending.map(call => call.id).join(',')
-  useEffect(() => { setDecisions({}) }, [run.id, pendingKey])
+  useEffect(() => { setDecisions({}); setSecrets({}) }, [run.id, pendingKey])
   const complete = run.pending.every(call => Object.hasOwn(decisions, call.id))
+  const secretsReady = run.pending.every(call => decisions[call.id] !== true || (call.secrets || []).every(name => Boolean((secrets[call.id]?.[name] || '').trim())))
   const toggle = (id, value) => setDecisions(current => ({ ...current, [id]: value }))
+  const setSecret = (callId, name, value) => setSecrets(current => ({ ...current, [callId]: { ...(current[callId] || {}), [name]: value } }))
+  const submit = () => {
+    const payload = {}
+    run.pending.forEach(call => {
+      if (decisions[call.id] === true && call.secrets?.length) {
+        payload[call.id] = Object.fromEntries(call.secrets.map(name => [name, secrets[call.id]?.[name] ?? '']))
+      }
+    })
+    onDecide(run, decisions, payload)
+  }
   return <section className="aw-approval" aria-label="待审批操作">
     <div className="aw-approval-head">
       <ShieldAlert size={17}/>
-      <div><strong>需要你的审批</strong><p>以下高风险操作由模型发起，Dockdog 不会自动执行。逐项决定后提交。</p></div>
+      <div><strong>需要你的审批</strong><p>以下高风险操作由模型发起，Dockdog 不会自动执行。逐项决定后提交；如配置中有密钥占位符，请在这里填写对应值。</p></div>
     </div>
     {run.pending.map(call => <div className="aw-call" key={call.id}>
       <div className="aw-call-head">
@@ -100,14 +116,21 @@ function ApprovalCard({ run, busy, onDecide }) {
       <p className="aw-call-desc">{call.description}</p>
       {hasValue(call.arguments) && <div className="aw-call-block"><span>调用参数（敏感值已隐藏）</span><pre>{pretty(call.arguments)}</pre></div>}
       {hasValue(call.preview) && <div className="aw-call-block"><span>操作影响预览</span><pre>{pretty(call.preview)}</pre></div>}
+      {!!call.secrets?.length && <div className="aw-call-block aw-secrets">
+        <span>需要你填写的密钥（仅用于本次执行，不保存、不发送给模型）</span>
+        {call.secrets.map(name => <label className="aw-secret-field" key={name}>
+          <span>{secretLabel(name)} <code>{name}</code></span>
+          <input type="password" value={secrets[call.id]?.[name] || ''} onChange={event => setSecret(call.id, name, event.target.value)} autoComplete="new-password" spellCheck={false} placeholder={decisions[call.id] === false ? '已拒绝，无需填写' : '输入密钥值，随审批一起提交'} disabled={busy || decisions[call.id] === false} aria-label={`${secretLabel(name)} 的值`}/>
+        </label>)}
+      </div>}
       <div className="aw-decision" role="group" aria-label={`审批 ${call.title || call.name}`}>
         <button type="button" className={`aw-vote approve ${decisions[call.id] === true ? 'selected' : ''}`} aria-pressed={decisions[call.id] === true} onClick={() => toggle(call.id, true)} disabled={busy}><Check size={14}/>批准执行</button>
         <button type="button" className={`aw-vote reject ${decisions[call.id] === false ? 'selected' : ''}`} aria-pressed={decisions[call.id] === false} onClick={() => toggle(call.id, false)} disabled={busy}><Ban size={14}/>拒绝</button>
       </div>
     </div>)}
     <div className="aw-approval-foot">
-      <small>审批参数只保留在服务进程内存中，Dockdog 重启后该请求会失效。</small>
-      <button type="button" className="primary-button" disabled={busy || !complete} onClick={() => onDecide(run, decisions)}>{busy ? <Loader2 size={14} className="spin"/> : <ShieldCheck size={14}/>}提交审批决定</button>
+      <small>审批参数与密钥只保留在服务进程内存中，不写入记录、不发送给模型；Dockdog 重启后该请求会失效。</small>
+      <button type="button" className="primary-button" disabled={busy || !complete || !secretsReady} onClick={submit}>{busy ? <Loader2 size={14} className="spin"/> : <ShieldCheck size={14}/>}提交审批决定</button>
     </div>
   </section>
 }
@@ -255,10 +278,10 @@ export default function AgentPage({ api, hidden, onOpenSettings }) {
     } catch (failure) { setError(failure.message) } finally { setSending(false) }
   }
 
-  const decide = async (run, decisions) => {
+  const decide = async (run, decisions, secrets = {}) => {
     setApprovingId(run.id); setError('')
     try {
-      const data = await api(`/api/agent/runs/${run.id}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decisions }) })
+      const data = await api(`/api/agent/runs/${run.id}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decisions, secrets }) })
       replaceRun(data.run); setActiveRunId(run.id)
     } catch (failure) {
       setError(failure.message.includes('过期') ? `${failure.message}（待审批参数不会写入数据库，请重新发起任务）` : failure.message)

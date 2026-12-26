@@ -113,6 +113,7 @@ Make the Docker Hub repository Public for anonymous pulls. Set `DOCKDOG_IMAGE=yo
 | `DOCKDOG_AI_BASE_URL` | OpenAI-compatible API endpoint |
 | `DOCKDOG_AI_API_KEY` | Server-side Agent API key; it is never shown in the UI |
 | `DOCKDOG_AGENT_TOKEN` | Bearer token for external Agents calling `/api/agent/*`; when empty, only a signed-in browser session can use these endpoints |
+| `DOCKDOG_AGENT_DEPLOY_WAIT_SECONDS` | How long `deploy_project` waits for a deployment to finish; defaults to `180` and is clamped to 10–600 |
 
 Agent example:
 
@@ -173,7 +174,7 @@ Dockdog is now first an Agent-native control plane for NAS Docker operations tha
    - Low-risk (read-only) tools run immediately and their results are fed back to the model as `tool` messages.
    - High-risk tools run `Inspect` first to build an impact preview without performing the real operation. The run then pauses as `awaiting_approval` and keeps the session locked.
    - Unknown tools, invalid arguments, missing scopes, or a failed preview become error steps fed back to the model; they do not abort the run.
-4. While awaiting approval, the client submits a decision for every pending call via `POST /api/agent/runs/{id}/approve`. Approved calls execute; rejected calls are recorded as `rejected` and the rejection is reported back to the model before the loop continues.
+4. While awaiting approval, the client submits a decision for every pending call via `POST /api/agent/runs/{id}/approve`. If an approved call's arguments contain `DOCKDOG_SECRET_*` placeholders, the request must also supply a value for each placeholder in the `secrets` field. Approved calls execute (with secrets substituted into the raw arguments in memory only); rejected calls are recorded as `rejected` and the rejection is reported back to the model before the loop continues.
 5. When the model stops calling tools, the run finishes as `completed` with a final reply. Model errors, exceeding the turn limit, or persistence failures finish it as `failed`.
 
 Run statuses: `queued`, `running`, `awaiting_approval`, `completed`, `failed`. Step statuses: `pending`, `completed`, `rejected`, `error`.
@@ -181,12 +182,12 @@ Run statuses: `queued`, `running`, `awaiting_approval`, `completed`, `failed`. S
 ### Approval and security semantics
 
 - High-risk tools (`risk=high`) are never executed directly by the model. Direct HTTP calls must either carry `"approved": true` or go through the human approval flow during a run.
-- Tool arguments are redacted before they are written to runs, steps, and messages: values of keys such as `password`, `apiKey`, and `token`, plus password-like variables in `.env` and Compose files, are replaced with placeholders.
-- Raw arguments for pending calls exist only in `Runtime` memory; `agent_runs`, steps, and messages only ever contain redacted arguments.
+- Tool arguments are redacted before they are written to runs, steps, and messages: values of keys such as `password`, `apiKey`, and `token`, plus password-like variables in `.env` and Compose files, are replaced with `[已隐藏]`. The only exception is the `DOCKDOG_SECRET_<UPPER_NAME>` placeholder, which is preserved so the approval card knows which secrets to collect.
+- Raw arguments for pending calls exist only in `Runtime` memory; `agent_runs`, steps, and messages only ever contain redacted arguments. Secret values typed by the user at approval time are likewise used in process memory for that execution only: they are never written to the database, never added to messages or steps, never sent to the model, and are discarded once the call finishes.
 - Pending approvals become invalid after a process restart (`Approve` returns `409` with `"expired": true`). On startup, `FailInterrupted` marks unfinished runs as `failed` so nothing stays “running” forever.
 - The model can only use tools within the caller's scopes: `read` (queries and preflight), `operate` (container and project actions), and `deploy` (project deployment). A browser login session has all scopes, and the tool list offered to the model is filtered by scope as well.
 - Every tool invocation is recorded in the existing audit log through the `OnInvoke` hook (`agent.tool.completed` / `agent.tool.error`).
-- The Agent never reads or echoes `DOCKDOG_AI_API_KEY`, `DOCKDOG_PASSWORD`, or `DOCKDOG_AGENT_TOKEN`. Deployment tools tell the model to use placeholders instead of real passwords and to ask the user to fill them in the editor.
+- The Agent never reads or echoes `DOCKDOG_AI_API_KEY`, `DOCKDOG_PASSWORD`, or `DOCKDOG_AGENT_TOKEN`. Deployment tools tell the model to write `DOCKDOG_SECRET_<UPPER_NAME>` placeholders wherever a password or key is required; the approval card renders a password field for each placeholder, so the user never has to leave the conversation for the editor.
 
 ### Tools
 
@@ -201,9 +202,9 @@ Run statuses: `queued`, `running`, `awaiting_approval`, `completed`, `failed`. S
 | `list_resources` | List images, volumes, and networks | Low | read |
 | `list_ports` | Show port usage and reservations | Low | read |
 | `list_automation` | List automation jobs and backup schedules | Low | read |
-| `get_job` | Check background job progress | Low | read |
+| `get_job` | Check background job progress; finished deployment jobs include access URLs | Low | read |
 | `preflight_compose` | Validate Compose, `.env`, override, ports, and mounts without changing the system | Low | read |
-| `deploy_project` | Start a Compose deployment job (optionally replacing an existing project) | High (approval required) | deploy |
+| `deploy_project` | Start a Compose deployment job and wait for it (180 s by default), returning the status and `accessUrls`; can replace an existing project | High (approval required) | deploy |
 | `manage_project` | Start, stop, restart, update, or roll back a project | High (approval required) | operate |
 | `manage_container` | Start, stop, restart, pause, unpause, kill, or remove a container | High (approval required) | operate |
 
@@ -211,7 +212,7 @@ The authoritative argument JSON Schema always comes from the running instance: `
 
 ### Agent workbench
 
-The home page now opens the Agent workbench by default: the left side is the conversation with the Agent (tool-step timeline, expandable redacted arguments, impact previews and results, approval cards), and the right side shows the capability catalog, external Agent connection details, and conversation history. When no model is configured, a guide links straight to “Settings → Agent Model”.
+The home page now opens the Agent workbench by default: the left side is the conversation with the Agent (tool-step timeline, expandable redacted arguments, impact previews and results, approval cards), and the right side shows the capability catalog, external Agent connection details, and conversation history. For every `DOCKDOG_SECRET_*` placeholder in a call, the approval card renders a password field whose value stays in browser component state and is submitted with the approval. When no model is configured, a guide links straight to “Settings → Agent Model”.
 
 The model name and endpoint come from the settings page or the `DOCKDOG_AI_MODEL` and `DOCKDOG_AI_BASE_URL` environment variables; the API key is supplied only through the server-side `DOCKDOG_AI_API_KEY` environment variable. The former “Agent Deployment” form chat is no longer the default entry point.
 
@@ -237,7 +238,7 @@ Missing or invalid credentials return `401` with `WWW-Authenticate: Bearer realm
 | POST | `/api/agent/runs` | Start an Agent run and immediately return `202` |
 | GET | `/api/agent/runs?sessionId=&limit=` | List recent runs; with `sessionId`, returns that session in ascending time order |
 | GET | `/api/agent/runs/{id}` | Fetch one run's status, steps, pending calls, and final reply |
-| POST | `/api/agent/runs/{id}/approve` | Submit decisions for pending calls and resume the run |
+| POST | `/api/agent/runs/{id}/approve` | Submit decisions (and any required secrets) for pending calls and resume the run |
 
 ### 1. Read the manifest
 
@@ -304,9 +305,9 @@ curl -s http://localhost:8080/api/agent/runs/<runId> \
 ```
 
 - `queued` / `running`: keep polling.
-- `completed`: read `reply` and the per-step results.
+- `completed`: read `reply` and the per-step results. Deployment steps include `status` and `accessUrls` derived from fixed TCP published ports in the Compose config; if the wait timed out while the job was still running, the result has `pending: true` and a `jobId` to check later with `get_job` or the Compose project page.
 - `failed`: read `error`.
-- `awaiting_approval`: each entry in `pending` has an `id`, `name`, `title`, `risk`, redacted `arguments`, and a `preview`; decide each one.
+- `awaiting_approval`: each entry in `pending` has an `id`, `name`, `title`, `risk`, redacted `arguments`, a `preview`, and a `secrets` list of placeholder names that need values (omitted when empty); decide each one.
 
 ### 6. Approve and continue
 
@@ -314,12 +315,12 @@ curl -s http://localhost:8080/api/agent/runs/<runId> \
 curl -s http://localhost:8080/api/agent/runs/<runId>/approve \
   -H "Authorization: Bearer $DOCKDOG_AGENT_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"decisions":{"<callId>":true}}'
+  -d '{"decisions":{"<callId>":true},"secrets":{"<callId>":{"DOCKDOG_SECRET_DB_PASSWORD":"<secret-value>"}}}'
 # HTTP/1.1 202 Accepted
 # {"run":{"id":"...","status":"queued",...}}
 ```
 
-`decisions` must cover every pending call (`true` to approve, `false` to reject), otherwise the endpoint returns `400`. After approval the run returns to `queued`; keep polling `GET /api/agent/runs/<runId>` for the result. A run that is not awaiting approval returns `409`; if a process restart invalidated the approval, the response is `409` with `"expired": true` and the task must be started again.
+`decisions` must cover every pending call (`true` to approve, `false` to reject), otherwise the endpoint returns `400`. If an approved call's raw arguments (kept in server process memory) contain `DOCKDOG_SECRET_*` placeholders, `secrets` must provide a non-empty value for each of them, or the endpoint also returns `400`. Secret names must match `DOCKDOG_SECRET_[A-Z0-9_]+`, each value is limited to 8192 bytes, and the request body is limited to 64 KB. Rejected calls need no secrets. Secret values are substituted into the raw arguments in memory right before execution; they are never persisted or sent to the model. After approval the run returns to `queued`; keep polling `GET /api/agent/runs/<runId>` for the result. A run that is not awaiting approval returns `409`; if a process restart invalidated the approval, the response is `409` with `"expired": true` and the task must be started again.
 
 ### 7. Review session history
 

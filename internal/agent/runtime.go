@@ -32,6 +32,32 @@ type Input struct {
 	SessionID string
 	Message   string
 	Scopes    []Scope
+	// Host is the hostname the caller used to reach Dockdog (for example the
+	// request's Host header). Tools use it to build access URLs for deployed apps.
+	Host string
+}
+
+type executionContextKey struct{}
+
+// Execution carries caller details into tool handlers through the context.
+type Execution struct {
+	RunID     string
+	SessionID string
+	Host      string
+}
+
+// withExecution attaches caller details to a tool invocation context.
+func withExecution(ctx context.Context, execution Execution) context.Context {
+	return context.WithValue(ctx, executionContextKey{}, execution)
+}
+
+// ExecutionFromContext returns the caller details of the current tool call.
+func ExecutionFromContext(ctx context.Context) (Execution, bool) {
+	if ctx == nil {
+		return Execution{}, false
+	}
+	execution, ok := ctx.Value(executionContextKey{}).(Execution)
+	return execution, ok
 }
 
 type rawPending struct {
@@ -39,8 +65,16 @@ type rawPending struct {
 	args json.RawMessage
 }
 
-// Runtime is the agent orchestrator. It owns session exclusivity and the
-// memory-only raw arguments for calls waiting on human approval.
+// approvalInput carries the decisions and the memory-only secret values from
+// Approve into the resumed execution.
+type approvalInput struct {
+	decisions map[string]bool
+	secrets   map[string]map[string]string
+}
+
+// Runtime is the agent orchestrator. It owns session exclusivity, the
+// memory-only raw arguments for calls waiting on human approval and the secret
+// values collected while approving them.
 type Runtime struct {
 	store         Store
 	registry      *Registry
@@ -52,6 +86,7 @@ type Runtime struct {
 	pending map[string][]rawPending
 	scopes  map[string][]Scope
 	busy    map[string]bool
+	hosts   map[string]string
 }
 
 const defaultSystemPrompt = `你是 Dockdog 的 NAS Docker 运维 Agent。Dockdog 运行在 NAS 上，通过一组受控工具管理容器、Compose 项目、镜像、数据卷、网络、端口和自动化任务。
@@ -60,16 +95,16 @@ const defaultSystemPrompt = `你是 Dockdog 的 NAS Docker 运维 Agent。Dockdo
 1. 先使用只读工具了解现状，再决定操作；不要凭空断言容器、项目、端口或任务的状态。
 2. 只在确实需要改变系统时调用写工具。高风险工具会暂停并请求用户审批；在工具返回成功结果之前，绝不能声称已经执行、部署或修复。
 3. 工具失败时读取错误、修正参数或向用户说明原因，不要反复执行同一个失败调用。
-4. 不要索取、复述或写入密码、Token、API Key 等秘密。Compose 需要秘密时使用清晰的占位符，并提醒用户到部署编辑器补全；不要把秘密写进回复。
+4. 不要索取、复述或把密码、Token、API Key 等真实秘密写进参数或回复。Compose 或 .env 需要密码、密钥时，在对应值的位置写 DOCKDOG_SECRET_<大写名称> 占位符（例如 MYSQL_ROOT_PASSWORD=DOCKDOG_SECRET_MYSQL_ROOT_PASSWORD）；审批卡片会让用户在浏览器中填写每个占位符的值，只在执行前于内存中替换，你永远看不到真实值。同一个秘密在多个位置出现时使用同一个占位符，不要为不需要密码的字段编造占位符。
 5. 只使用用户明确要求的宿主机端口和目录。生成 Compose 时优先使用命名卷，不要加入 privileged、host 网络、Docker socket 或危险挂载。
-6. 最终回复简洁说明：做了什么、工具返回了什么、还需要用户决定或检查什么。跟随用户的语言回复。
+6. 最终回复简洁说明：做了什么、部署结果和访问地址（使用 deploy_project 返回的 accessUrls）、还需要用户决定或检查什么。如果 deploy_project 返回 pending:true，说明部署仍在进行，并提示用户可以稍后在 Compose 项目页或通过任务进度查看结果。跟随用户的语言回复。
 7. 只有当用户要求部署或修改 Compose 时才生成配置。部署前必须先调用 preflight_compose，把校验结果作为调用 deploy_project 的依据。`
 
 // NewRuntime wires the registry, model factory and store together.
 func NewRuntime(store Store, registry *Registry, models ModelFactory) *Runtime {
 	return &Runtime{
 		store: store, registry: registry, models: models, systemPrompt: defaultSystemPrompt,
-		maxIterations: 8, pending: map[string][]rawPending{}, scopes: map[string][]Scope{}, busy: map[string]bool{},
+		maxIterations: 8, pending: map[string][]rawPending{}, scopes: map[string][]Scope{}, busy: map[string]bool{}, hosts: map[string]string{},
 	}
 }
 
@@ -142,18 +177,22 @@ func (r *Runtime) Start(input Input) (*Run, error) {
 	scopes := append([]Scope(nil), input.Scopes...)
 	r.busy[sessionID] = true
 	r.scopes[run.ID] = scopes
+	r.hosts[run.ID] = strings.TrimSpace(input.Host)
 	r.mu.Unlock()
 
 	if err := r.store.Save(run); err != nil {
 		r.release(run.ID, sessionID)
 		return nil, err
 	}
-	go r.execute(run.ID, model, scopes, false, nil)
+	go r.execute(run.ID, model, scopes, nil)
 	return run.Clone(), nil
 }
 
-// Approve records decisions for every pending call and resumes the run.
-func (r *Runtime) Approve(runID string, decisions map[string]bool) (*Run, error) {
+// Approve records decisions for every pending call and resumes the run. Every
+// approved call whose raw arguments contain DOCKDOG_SECRET_* placeholders needs
+// a non-empty value for each placeholder in secrets[callID][placeholder]; the
+// values stay in memory for the resumed execution only.
+func (r *Runtime) Approve(runID string, decisions map[string]bool, secrets map[string]map[string]string) (*Run, error) {
 	model, _, err := r.models()
 	if err != nil {
 		return nil, err
@@ -179,6 +218,10 @@ func (r *Runtime) Approve(runID string, decisions map[string]bool) (*Run, error)
 			return nil, fmt.Errorf("%w: 缺少 %s 的决定", ErrInvalidApproval, item.call.ID)
 		}
 	}
+	approvedSecrets, err := requiredSecrets(rawItems, decisions, secrets)
+	if err != nil {
+		return nil, err
+	}
 	run.Status = StatusQueued
 	run.Pending = nil
 	run.UpdatedAt = time.Now().UTC()
@@ -186,8 +229,38 @@ func (r *Runtime) Approve(runID string, decisions map[string]bool) (*Run, error)
 		return nil, err
 	}
 	copied := append([]rawPending(nil), rawItems...)
-	go r.execute(runID, model, scopes, true, decisionsFor(copied, decisions))
+	go r.execute(runID, model, scopes, &approvalInput{decisions: decisionsFor(copied, decisions), secrets: approvedSecrets})
 	return run.Clone(), nil
+}
+
+// requiredSecrets verifies that every approved call gets a value for each
+// DOCKDOG_SECRET_* placeholder in its raw arguments. Rejected calls need none.
+func requiredSecrets(items []rawPending, decisions map[string]bool, secrets map[string]map[string]string) (map[string]map[string]string, error) {
+	result := make(map[string]map[string]string)
+	for _, item := range items {
+		if !decisions[item.call.ID] {
+			continue
+		}
+		placeholders := SecretPlaceholders(item.args)
+		if len(placeholders) == 0 {
+			continue
+		}
+		provided := secrets[item.call.ID]
+		values := make(map[string]string, len(placeholders))
+		for _, name := range placeholders {
+			value := provided[name]
+			if strings.TrimSpace(value) == "" {
+				label := item.call.Title
+				if label == "" {
+					label = item.call.Name
+				}
+				return nil, fmt.Errorf("%w: “%s”需要填写密钥 %s", ErrInvalidApproval, label, name)
+			}
+			values[name] = value
+		}
+		result[item.call.ID] = values
+	}
+	return result, nil
 }
 
 func decisionsFor(items []rawPending, decisions map[string]bool) map[string]bool {
@@ -210,17 +283,25 @@ func (r *Runtime) release(runID, sessionID string) {
 	r.mu.Lock()
 	delete(r.pending, runID)
 	delete(r.scopes, runID)
+	delete(r.hosts, runID)
 	delete(r.busy, sessionID)
 	r.mu.Unlock()
 }
 
-func (r *Runtime) execute(runID string, model Model, scopes []Scope, resume bool, decisions map[string]bool) {
+func (r *Runtime) hostFor(runID string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.hosts[runID]
+}
+
+func (r *Runtime) execute(runID string, model Model, scopes []Scope, approval *approvalInput) {
 	run, err := r.store.Get(runID)
 	if err != nil {
 		r.release(runID, "")
 		return
 	}
 	sessionID := run.SessionID
+	execCtx := withExecution(context.Background(), Execution{RunID: runID, SessionID: sessionID, Host: r.hostFor(runID)})
 	finished := false
 	defer func() {
 		if !finished {
@@ -229,7 +310,7 @@ func (r *Runtime) execute(runID string, model Model, scopes []Scope, resume bool
 		}
 	}()
 
-	if resume {
+	if approval != nil {
 		r.mu.Lock()
 		rawItems := append([]rawPending(nil), r.pending[runID]...)
 		delete(r.pending, runID)
@@ -240,7 +321,7 @@ func (r *Runtime) execute(runID string, model Model, scopes []Scope, resume bool
 			return
 		}
 		for _, item := range rawItems {
-			decision, exists := decisions[item.call.ID]
+			decision, exists := approval.decisions[item.call.ID]
 			if !exists {
 				r.fail(run, sessionID, "审批决定不完整，请重新发起。")
 				finished = true
@@ -251,7 +332,14 @@ func (r *Runtime) execute(runID string, model Model, scopes []Scope, resume bool
 				run.Messages = append(run.Messages, Message{Role: "tool", ToolCallID: item.call.ID, Name: item.call.Name, Content: encodeToolResult(nil, errors.New("用户拒绝了该操作"))})
 				continue
 			}
-			result, execErr := r.registry.Execute(context.Background(), item.call.Name, item.args)
+			// Secrets are substituted into a fresh in-memory copy of the raw
+			// arguments right before execution; nothing here is persisted.
+			args, missing := ApplySecrets(item.args, approval.secrets[item.call.ID])
+			if len(missing) > 0 {
+				r.recordToolOutcome(run, item.call.ID, item.call.Name, nil, fmt.Errorf("审批未提供所需的密钥: %s", strings.Join(missing, ", ")))
+				continue
+			}
+			result, execErr := r.registry.Execute(execCtx, item.call.Name, args)
 			r.recordToolOutcome(run, item.call.ID, item.call.Name, result, execErr)
 		}
 	}
@@ -341,7 +429,7 @@ func (r *Runtime) execute(runID string, model Model, scopes []Scope, resume bool
 				var preview any
 				if tool.Inspect != nil {
 					var inspectErr error
-					preview, inspectErr = tool.Inspect(context.Background(), args)
+					preview, inspectErr = tool.Inspect(execCtx, args)
 					if inspectErr != nil {
 						step.Status, step.Error = StepError, inspectErr.Error()
 						run.Steps = append(run.Steps, step)
@@ -351,14 +439,15 @@ func (r *Runtime) execute(runID string, model Model, scopes []Scope, resume bool
 				}
 				step.Preview = preview
 				run.Steps = append(run.Steps, step)
+				secrets := SecretPlaceholders(args)
 				pendingCalls = append(pendingCalls, PendingCall{
 					ID: call.ID, Name: tool.Name, Title: tool.Title, Description: tool.Description,
-					Risk: tool.Risk, Arguments: step.Arguments, Preview: decodePreview(preview),
+					Risk: tool.Risk, Arguments: step.Arguments, Preview: decodePreview(preview), Secrets: secrets,
 				})
-				rawItems = append(rawItems, rawPending{call: PendingCall{ID: call.ID, Name: tool.Name}, args: args})
+				rawItems = append(rawItems, rawPending{call: PendingCall{ID: call.ID, Name: tool.Name, Title: tool.Title}, args: args})
 				continue
 			}
-			result, execErr := r.registry.Execute(context.Background(), tool.Name, args)
+			result, execErr := r.registry.Execute(execCtx, tool.Name, args)
 			run.Steps = append(run.Steps, step)
 			r.recordToolOutcome(run, call.ID, tool.Name, result, execErr)
 		}

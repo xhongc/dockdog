@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"os"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -312,7 +315,7 @@ func agentTools() []agentlib.Tool {
 		},
 		{
 			Name: "get_job", Title: "查询任务进度",
-			Description: "按任务 ID 查询镜像拉取、Compose 部署等异步任务的状态、步骤和日志。",
+			Description: "按任务 ID 查询镜像拉取、Compose 部署等异步任务的状态、步骤和日志；已完成的 Compose 部署任务还会返回访问地址 accessUrls。",
 			Risk:        agentlib.RiskLow, Scope: agentlib.ScopeRead,
 			Parameters: agentlib.Object(map[string]any{
 				"jobId": agentlib.BoundedStringProp("任务 ID", 4, 128),
@@ -323,9 +326,19 @@ func agentTools() []agentlib.Tool {
 				if !ok {
 					return nil, fmt.Errorf("任务不存在或已过期")
 				}
-				copy := *item
-				copy.Logs = tailText(copy.Logs, 8000)
-				return copy, nil
+				result := map[string]any{
+					"id": item.ID, "kind": item.Kind, "project": item.Project, "status": item.Status, "step": item.Step,
+					"logs": tailText(item.Logs, 8000), "createdAt": item.CreatedAt, "updatedAt": item.UpdatedAt,
+				}
+				if item.Error != "" {
+					result["error"] = item.Error
+				}
+				if item.Status == "succeeded" && item.Project != "" {
+					if urls := projectAccessURLs(item.Project, ctx); len(urls) > 0 {
+						result["accessUrls"] = urls
+					}
+				}
+				return result, nil
 			},
 		},
 		{
@@ -347,12 +360,15 @@ func agentTools() []agentlib.Tool {
 				if err != nil {
 					return nil, err
 				}
-				return map[string]any{"name": request.Name, "preflight": result}, nil
+				return map[string]any{
+					"name": request.Name, "preflight": result,
+					"accessUrls": composeAccessURLs(request.Name, request.YAML, request.Environment, request.Override, ctx),
+				}, nil
 			},
 		},
 		{
 			Name: "deploy_project", Title: "部署 Compose 项目",
-			Description: "启动一个新的 Compose 部署任务；若项目已存在，需要把 replace 设为 true。此操作会暂停并等待用户审批。不要提交真实密码，使用占位符并提醒用户到编辑器补全。",
+			Description: "启动一个新的 Compose 部署任务并等待其完成（默认最多 180 秒）：成功时返回部署状态和访问地址 accessUrls，失败时返回失败原因和日志末尾；若仍在进行会返回 pending:true 与 jobId，可稍后用 get_job 查询。若项目已存在，需要把 replace 设为 true。此操作会暂停并等待用户审批。不要提交真实密码，在需要密码或密钥的位置写 DOCKDOG_SECRET_<大写名称> 占位符，用户在审批卡片中填写，你永远看不到真实值。",
 			Risk:        agentlib.RiskHigh, Scope: agentlib.ScopeDeploy,
 			Parameters: agentlib.Object(map[string]any{
 				"name":        agentlib.BoundedStringProp("项目名称，小写字母、数字、连字符或下划线", 1, 63),
@@ -379,6 +395,7 @@ func agentTools() []agentlib.Tool {
 				return map[string]any{
 					"name": request.Name, "projectExists": result.ProjectExists, "replace": request.Replace,
 					"valid": result.Valid, "bindMounts": result.BindMounts, "portConflicts": result.PortConflicts,
+					"accessUrls": composeAccessURLs(request.Name, request.YAML, request.Environment, request.Override, ctx),
 				}, nil
 			},
 			Handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -395,7 +412,42 @@ func agentTools() []agentlib.Tool {
 					}
 					return nil, fmt.Errorf("%s", message)
 				}
-				return body, nil
+				jobID, _ := body["jobId"].(string)
+				accessURLs := composeAccessURLs(request.Name, request.YAML, request.Environment, request.Override, ctx)
+				waitSeconds := deploymentWaitSeconds()
+				finished, err := waitForDeployment(ctx, jobID, time.Duration(waitSeconds)*time.Second)
+				if err != nil {
+					return map[string]any{
+						"pending": true, "jobId": jobID, "project": request.Name,
+						"message": fmt.Sprintf("部署任务已创建，但等待结果时出错（%v）。稍后可用 get_job 查询任务 %s，或到 Compose 项目页查看。", err, jobID),
+					}, nil
+				}
+				switch finished.Status {
+				case "succeeded":
+					result := map[string]any{
+						"ok": true, "jobId": jobID, "project": request.Name, "status": finished.Status,
+						"step": finished.Step, "accessUrls": accessURLs,
+					}
+					if len(accessURLs) == 0 {
+						result["note"] = "该配置没有发布固定的宿主机端口，无法推导访问地址。"
+					}
+					return result, nil
+				case "failed":
+					reason := strings.TrimSpace(finished.Error)
+					if reason == "" {
+						reason = "部署任务失败"
+					}
+					if logs := strings.TrimSpace(tailText(finished.Logs, 1500)); logs != "" {
+						return nil, fmt.Errorf("部署失败（%s）: %s\n日志末尾:\n%s", request.Name, reason, logs)
+					}
+					return nil, fmt.Errorf("部署失败（%s）: %s", request.Name, reason)
+				default:
+					return map[string]any{
+						"pending": true, "jobId": jobID, "project": request.Name, "status": finished.Status,
+						"step": finished.Step, "logs": tailText(finished.Logs, 1500), "accessUrls": accessURLs,
+						"message": fmt.Sprintf("部署仍在进行（当前步骤：%s），已等待 %d 秒。稍后可用 get_job 查询任务 %s，或到 Compose 项目页查看；不要把部署描述为已完成。", finished.Step, waitSeconds, jobID),
+					}, nil
+				}
 			},
 		},
 		{
@@ -533,4 +585,169 @@ func performProjectAction(name, action string) error {
 		return fmt.Errorf("不支持的项目操作")
 	}
 	return runComposeProject(name, yaml, action)
+}
+
+// deploymentWaitSeconds is how long deploy_project waits for the deployment job
+// before returning pending:true. DOCKDOG_AGENT_DEPLOY_WAIT_SECONDS overrides the
+// default and is clamped to 10–600 seconds.
+func deploymentWaitSeconds() int {
+	seconds := 180
+	if raw := strings.TrimSpace(os.Getenv("DOCKDOG_AGENT_DEPLOY_WAIT_SECONDS")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil {
+			seconds = min(max(parsed, 10), 600)
+		}
+	}
+	return seconds
+}
+
+// urlHost resolves the host part used in access URLs: the hostname the caller
+// used to reach Dockdog (without port), then the machine hostname, then "nas".
+func urlHost(ctx context.Context) string {
+	raw := ""
+	if execution, ok := agentlib.ExecutionFromContext(ctx); ok {
+		raw = strings.TrimSpace(execution.Host)
+	}
+	return urlHostFrom(raw)
+}
+
+// urlHostFrom normalizes a request Host value into the host part of a URL.
+func urlHostFrom(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		if name, err := os.Hostname(); err == nil {
+			raw = strings.TrimSpace(name)
+		}
+	}
+	if raw == "" {
+		return "nas"
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil && host != "" {
+		raw = host
+	}
+	raw = strings.Trim(raw, "[]")
+	if raw == "" {
+		return "nas"
+	}
+	if strings.Contains(raw, ":") {
+		if net.ParseIP(raw) == nil {
+			return "nas"
+		}
+		return "[" + raw + "]"
+	}
+	if strings.ContainsAny(raw, " /\\@?#\"'<>") {
+		return "nas"
+	}
+	for _, char := range raw {
+		if char <= ' ' || char == 0x7f {
+			return "nas"
+		}
+	}
+	return raw
+}
+
+// publishedPort normalizes a published/target port from `docker compose config`
+// JSON. Ranges, ephemeral (0) and invalid values return an empty string.
+func publishedPort(value any) string {
+	switch typed := value.(type) {
+	case string:
+		parsed, err := strconv.Atoi(strings.TrimSpace(typed))
+		if err != nil || parsed < 1 || parsed > 65535 {
+			return ""
+		}
+		return strconv.Itoa(parsed)
+	case float64:
+		if typed < 1 || typed > 65535 || typed != float64(int(typed)) {
+			return ""
+		}
+		return strconv.Itoa(int(typed))
+	case json.Number:
+		if parsed, err := typed.Int64(); err == nil && parsed >= 1 && parsed <= 65535 {
+			return strconv.FormatInt(parsed, 10)
+		}
+	}
+	return ""
+}
+
+// composeAccessURLs derives clickable URLs for the fixed tcp host ports
+// published by a Compose configuration. Port 443 (published or target) uses
+// https; everything else uses http. The result is sorted and de-duplicated.
+func composeAccessURLs(name, yamlContent, environment, override string, ctx context.Context) []string {
+	normalized, err := normalizeComposeYAML(name, yamlContent, environment, override)
+	if err != nil {
+		return nil
+	}
+	return normalizedAccessURLs(normalized, ctx)
+}
+
+func normalizedAccessURLs(normalized []byte, ctx context.Context) []string {
+	var config struct {
+		Services map[string]struct {
+			Ports []struct {
+				Published any    `json:"published"`
+				Target    any    `json:"target"`
+				Protocol  string `json:"protocol"`
+			} `json:"ports"`
+		} `json:"services"`
+	}
+	if json.Unmarshal(normalized, &config) != nil {
+		return nil
+	}
+	host := urlHost(ctx)
+	seen := map[string]bool{}
+	urls := make([]string, 0)
+	for _, service := range config.Services {
+		for _, port := range service.Ports {
+			if protocol := strings.ToLower(strings.TrimSpace(port.Protocol)); protocol != "" && protocol != "tcp" {
+				continue
+			}
+			published := publishedPort(port.Published)
+			if published == "" {
+				continue
+			}
+			scheme := "http"
+			if published == "443" || publishedPort(port.Target) == "443" {
+				scheme = "https"
+			}
+			link := fmt.Sprintf("%s://%s:%s", scheme, host, published)
+			if !seen[link] {
+				seen[link] = true
+				urls = append(urls, link)
+			}
+		}
+	}
+	sort.Strings(urls)
+	return urls
+}
+
+// projectAccessURLs derives access URLs for an already managed project.
+func projectAccessURLs(name string, ctx context.Context) []string {
+	yamlContent, err := projectYAML(name)
+	if err != nil {
+		return nil
+	}
+	environment, override, err := projectComposeConfig(name)
+	if err != nil {
+		return nil
+	}
+	return composeAccessURLs(name, yamlContent, environment, override, ctx)
+}
+
+// waitForDeployment polls a job until it succeeds, fails, the timeout elapses
+// or ctx is done. Callers inspect the returned snapshot's status.
+func waitForDeployment(ctx context.Context, jobID string, timeout time.Duration) (*job, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		current, ok := getJob(jobID)
+		if !ok {
+			return nil, fmt.Errorf("部署任务不存在或已过期")
+		}
+		if current.Status == "succeeded" || current.Status == "failed" || time.Now().After(deadline) {
+			return current, nil
+		}
+		select {
+		case <-ctx.Done():
+			return current, nil
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }

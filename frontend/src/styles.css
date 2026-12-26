@@ -420,6 +420,14 @@ button { cursor: pointer; }
 .aw-call-head > div { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
 .aw-call-desc { margin: 0; color: #899892; font-size: 11.5px; line-height: 1.5; }
 .aw-call-block span { display: block; color: #7d8c85; font-size: 10px; margin-bottom: 4px; }
+.aw-call-block.aw-secrets { border: 1px dashed rgba(240,196,120,.35); border-radius: 9px; padding: 9px 10px; display: flex; flex-direction: column; gap: 8px; }
+.aw-call-block.aw-secrets > span { margin-bottom: 0; }
+.aw-call-block .aw-secret-field { display: flex; flex-direction: column; gap: 3px; }
+.aw-call-block .aw-secret-field > span { color: #d9c9a8; font-size: 11px; margin-bottom: 0; }
+.aw-call-block .aw-secret-field code { font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; color: #9c8f78; }
+.aw-call-block .aw-secret-field input { width: 100%; box-sizing: border-box; min-height: 34px; padding: 0 10px; border-radius: 9px; border: 1px solid #3a463f; background: #0c100e; color: #e4ebe6; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.aw-call-block .aw-secret-field input:focus { outline: 2px solid rgba(154,240,189,.45); outline-offset: 1px; }
+.aw-call-block .aw-secret-field input:disabled { opacity: .5; }
 .aw-decision { display: flex; gap: 8px; }
 .aw-vote { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 0 12px; border-radius: 999px; border: 1px solid #334039; background: #1a2320; color: #a7b4ad; font-size: 11.5px; transition: .16s; }
 .aw-vote.approve:hover:not(:disabled), .aw-vote.approve.selected { background: #9af0bd; border-color: #9af0bd; color: #0d1712; font-weight: 700; }
@@ -480,6 +488,10 @@ button { cursor: pointer; }
 [data-theme="light"] .aw-approval { background: #fff8ec; border-color: #e6c98f; }
 [data-theme="light"] .aw-approval-head strong { color: #7a5314; }
 [data-theme="light"] .aw-approval-head p, [data-theme="light"] .aw-approval-foot small { color: #8a6d3b; }
+[data-theme="light"] .aw-call-block.aw-secrets { border-color: #e0c48e; }
+[data-theme="light"] .aw-call-block .aw-secret-field > span { color: #6d5326; }
+[data-theme="light"] .aw-call-block .aw-secret-field code { color: #9a7f4b; }
+[data-theme="light"] .aw-call-block .aw-secret-field input { background: #fff; border-color: #d9c9a4; color: #2c3a33; }
 [data-theme="light"] .aw-chip.is-ok, [data-theme="light"] .aw-step.is-ok .aw-step-icon { background: #e0f1e5; color: #2f7f4f; }
 [data-theme="light"] .aw-vote.approve:hover:not(:disabled), [data-theme="light"] .aw-vote.approve.selected { background: #3f965f; border-color: #3f965f; color: #ffffff; }
 [data-theme="light"] .aw-chip.is-warn, [data-theme="light"] .aw-risk { background: #fdf0d8; color: #8a5a12; }

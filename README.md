@@ -115,6 +115,7 @@ GHCR 发布使用仓库自带的 `GITHUB_TOKEN`，无需配置额外 Secret。�
 | `DOCKDOG_AI_BASE_URL` | OpenAI 兼容 API 地址 |
 | `DOCKDOG_AI_API_KEY` | Agent 服务端 API Key，不会显示在页面中 |
 | `DOCKDOG_AGENT_TOKEN` | 外部 Agent 调用 `/api/agent/*` 的 Bearer Token；留空时只有已登录的浏览器会话可以访问 |
+| `DOCKDOG_AGENT_DEPLOY_WAIT_SECONDS` | `deploy_project` 等待部署完成的秒数，默认 `180`，限制在 10–600 |
 
 Agent 示例：
 
@@ -175,7 +176,7 @@ Dockdog 现在首先是一个可被模型和外部 Agent 驱动的 NAS Docker �
    - 低风险工具（只读）直接执行，结果作为 `tool` 消息回填给模型。
    - 高风险工具先执行 `Inspect` 生成影响预览，不执行真实操作；整次运行进入 `awaiting_approval`，会话保持占用。
    - 工具不存在、参数非法、缺少权限或预览失败都会记为错误步骤并回填给模型，不会中断运行。
-4. 等待审批时，客户端通过 `POST /api/agent/runs/{id}/approve` 提交每个待审批调用的决定。批准的调用才真正执行，拒绝的调用记为 `rejected` 并把拒绝结果告诉模型，然后继续模型循环。
+4. 等待审批时，客户端通过 `POST /api/agent/runs/{id}/approve` 提交每个待审批调用的决定。如果批准的调用参数里有 `DOCKDOG_SECRET_*` 占位符，请求还要在 `secrets` 字段为每个占位符提供值。批准的调用才真正执行（密钥在内存中替换进原始参数），拒绝的调用记为 `rejected` 并把拒绝结果告诉模型，然后继续模型循环。
 5. 模型不再调用工具时，运行以 `completed` 结束并给出最终回复；模型调用失败、超过轮次上限或持久化失败则以 `failed` 结束。
 
 运行状态：`queued`、`running`、`awaiting_approval`、`completed`、`failed`。步骤状态：`pending`、`completed`、`rejected`、`error`。
@@ -183,12 +184,12 @@ Dockdog 现在首先是一个可被模型和外部 Agent 驱动的 NAS Docker �
 ### 审批与安全语义
 
 - 高风险工具（`risk=high`）不能由模型直接执行；HTTP 直接调用时必须显式带上 `"approved": true`，或在运行中经过人工审批。
-- 工具参数在写入运行记录、步骤和消息前统一脱敏：`password`、`apiKey`、`token` 等键的值，以及 `.env` 和 Compose 中的密码类变量，都会替换为占位符。
-- 待审批调用的原始参数只存在于 `Runtime` 内存中；`agent_runs`、步骤和消息里只有脱敏后的参数。
+- 工具参数在写入运行记录、步骤和消息前统一脱敏：`password`、`apiKey`、`token` 等键的值，以及 `.env` 和 Compose 中的密码类变量，都会替换为 `[已隐藏]`；唯一的例外是 `DOCKDOG_SECRET_<大写名称>` 占位符，它会原样保留，用于告诉审批卡片需要收集哪些密钥。
+- 待审批调用的原始参数只存在于 `Runtime` 内存中；`agent_runs`、步骤和消息里只有脱敏后的参数。审批时用户在浏览器中填写的密钥值同样只在进程内存中用于本次执行：不写入数据库、不进入消息和步骤、不发送给模型，执行结束后即丢弃。
 - 进程重启后旧的待审批请求失效（`Approve` 返回 `409` 且带 `"expired": true`）；启动时 `FailInterrupted` 会把未结束的运行标记为 `failed`，不会留下永远“执行中”的记录。
 - 模型只能使用调用方 `scope` 内的工具：`read`（查询与预检）、`operate`（容器与项目操作）、`deploy`（部署项目）。浏览器登录会话拥有全部 scope，发给模型的工具列表同样按 scope 过滤。
 - 每次工具调用通过 `OnInvoke` 钩子写入现有审计日志（`agent.tool.completed` / `agent.tool.error`）。
-- Agent 不会读取或回显 `DOCKDOG_AI_API_KEY`、`DOCKDOG_PASSWORD`、`DOCKDOG_AGENT_TOKEN`；部署类工具要求模型用占位符代替真实密码，并提示用户到编辑器填写。
+- Agent 不会读取或回显 `DOCKDOG_AI_API_KEY`、`DOCKDOG_PASSWORD`、`DOCKDOG_AGENT_TOKEN`；部署类工具要求模型在需要密码或密钥的位置写 `DOCKDOG_SECRET_<大写名称>` 占位符，审批卡片会为每个占位符渲染密码输入框，用户无需离开对话去编辑器补全。
 
 ### 工具清单
 
@@ -203,9 +204,9 @@ Dockdog 现在首先是一个可被模型和外部 Agent 驱动的 NAS Docker �
 | `list_resources` | 列出镜像、数据卷、网络 | 低 | read |
 | `list_ports` | 查看端口占用与预约 | 低 | read |
 | `list_automation` | 列出自动化任务与备份计划 | 低 | read |
-| `get_job` | 查询后台任务进度 | 低 | read |
+| `get_job` | 查询后台任务进度；已完成的部署任务附带访问地址 | 低 | read |
 | `preflight_compose` | 校验 Compose、`.env`、override、端口与挂载，不修改系统 | 低 | read |
-| `deploy_project` | 启动 Compose 部署任务（可替换已有项目） | 高（需审批） | deploy |
+| `deploy_project` | 启动 Compose 部署任务并等待完成（默认 180 秒），返回部署状态和访问地址 `accessUrls`；可替换已有项目 | 高（需审批） | deploy |
 | `manage_project` | 启动、停止、重启、更新、回滚项目 | 高（需审批） | operate |
 | `manage_container` | 启动、停止、重启、暂停、继续、强制终止、删除容器 | 高（需审批） | operate |
 
@@ -213,7 +214,7 @@ Dockdog 现在首先是一个可被模型和外部 Agent 驱动的 NAS Docker �
 
 ### Agent 工作台
 
-首页默认打开 Agent 工作台：左侧是与 Agent 的对话（工具步骤时间线、可展开的脱敏参数、影响预览与结果、审批卡片），右侧是能力目录、外部 Agent 接入说明和历史会话。模型未配置时会显示引导，可直接跳到“设置 → Agent 模型”。
+首页默认打开 Agent 工作台：左侧是与 Agent 的对话（工具步骤时间线、可展开的脱敏参数、影响预览与结果、审批卡片），右侧是能力目录、外部 Agent 接入说明和历史会话。审批卡片会为调用参数中的每个 `DOCKDOG_SECRET_*` 占位符渲染密码输入框，值只保存在浏览器组件状态里并随审批提交。模型未配置时会显示引导，可直接跳到“设置 → Agent 模型”。
 
 模型名称和地址来自设置页或环境变量 `DOCKDOG_AI_MODEL`、`DOCKDOG_AI_BASE_URL`，API Key 只通过服务端环境变量 `DOCKDOG_AI_API_KEY` 提供。旧的“Agent 部署”表单对话已不再是默认入口。
 
@@ -239,7 +240,7 @@ Dockdog 现在首先是一个可被模型和外部 Agent 驱动的 NAS Docker �
 | POST | `/api/agent/runs` | 发起一次 Agent 运行，立即返回 `202` |
 | GET | `/api/agent/runs?sessionId=&limit=` | 列出最近的运行；带 `sessionId` 时按时间升序返回该会话 |
 | GET | `/api/agent/runs/{id}` | 查询单次运行的状态、步骤、待审批调用与最终回复 |
-| POST | `/api/agent/runs/{id}/approve` | 提交待审批调用的决定并继续运行 |
+| POST | `/api/agent/runs/{id}/approve` | 提交待审批调用的决定（及所需密钥）并继续运行 |
 
 ### 1. 查看 manifest
 
@@ -306,9 +307,9 @@ curl -s http://localhost:8080/api/agent/runs/<runId> \
 ```
 
 - `queued` / `running`：继续轮询。
-- `completed`：查看 `reply` 与各步骤结果。
+- `completed`：查看 `reply` 与各步骤结果。部署类运行的工具结果包含 `status` 和从 Compose 固定 TCP 发布端口推导的 `accessUrls`；若等待超时仍在进行，则返回 `pending: true` 和 `jobId`，可稍后用 `get_job` 或 Compose 项目页查看。
 - `failed`：查看 `error`。
-- `awaiting_approval`：`pending` 中每个调用都有 `id`、`name`、`title`、`risk`、脱敏后的 `arguments` 和 `preview`，需要逐项决定。
+- `awaiting_approval`：`pending` 中每个调用都有 `id`、`name`、`title`、`risk`、脱敏后的 `arguments`、`preview`，以及需要用户填写的密钥占位符列表 `secrets`（没有时省略），需要逐项决定。
 
 ### 6. 审批并继续
 
@@ -316,12 +317,12 @@ curl -s http://localhost:8080/api/agent/runs/<runId> \
 curl -s http://localhost:8080/api/agent/runs/<runId>/approve \
   -H "Authorization: Bearer $DOCKDOG_AGENT_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"decisions":{"<callId>":true}}'
+  -d '{"decisions":{"<callId>":true},"secrets":{"<callId>":{"DOCKDOG_SECRET_DB_PASSWORD":"<secret-value>"}}}'
 # HTTP/1.1 202 Accepted
 # {"run":{"id":"...","status":"queued",...}}
 ```
 
-`decisions` 必须覆盖本次所有待审批调用（`true` 批准，`false` 拒绝），否则返回 `400`。批准后运行重新进入 `queued`，继续轮询 `GET /api/agent/runs/<runId>` 获取执行结果。运行不在等待审批时返回 `409`；进程重启导致审批失效时返回 `409` 且带 `"expired": true`，需要重新发起任务。
+`decisions` 必须覆盖本次所有待审批调用（`true` 批准，`false` 拒绝），否则返回 `400`。被批准调用的参数（原始参数保存在服务进程内存中）如果含有 `DOCKDOG_SECRET_*` 占位符，`secrets` 必须为每个占位符提供非空值，缺失或为空同样返回 `400`；密钥名称只能是 `DOCKDOG_SECRET_[A-Z0-9_]+`，单个值最长 8192 字节，请求体上限 64 KB。被拒绝的调用不需要提供密钥。密钥只在内存中替换进原始参数后执行，不写入记录，也不会发给模型。批准后运行重新进入 `queued`，继续轮询 `GET /api/agent/runs/<runId>` 获取执行结果。运行不在等待审批时返回 `409`；进程重启导致审批失效时返回 `409` 且带 `"expired": true`，需要重新发起任务。
 
 ### 7. 查看会话历史
 
