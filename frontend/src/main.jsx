@@ -870,7 +870,7 @@ function DeployPage({ initial, close, done, openLauncher }) {
     })
     return () => controller.abort()
   }, [readyToPublish, job?.id])
-  const deploy = async publish => {
+  const deploy = async () => {
     setSaving(true); setError('')
     try {
       const config = { name, yaml, environment, override }
@@ -883,7 +883,7 @@ function DeployPage({ initial, close, done, openLauncher }) {
       if (needsConfirm && !confirm) { setSaving(false); return }
       const result = await api('/api/compose', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...config, replace: preflight.projectExists, confirm }) })
       const id = result.id || result.jobId
-      setPublishJobId(publish ? id : null)
+      setPublishJobId(null)
       setJob({ ...result, id })
     } catch (e) { setSaving(false); setError(e.message) }
   }
@@ -891,11 +891,6 @@ function DeployPage({ initial, close, done, openLauncher }) {
   return <div className="page deploy-page">
     <section className="deploy-heading"><div><p className="eyebrow">COMPOSE WORKSPACE</p><h1>{t("部署一个 NAS 应用")}</h1><p>{t("编辑 Compose 配置并部署到这台 NAS。")}</p></div><button className="secondary-button" onClick={close} disabled={saving || readyToPublish}><X size={15}/>{t("返回项目")}</button></section>
     {initial.templateSource && <p className="template-source"><a href={initial.templateSource} target="_blank" rel="noreferrer">{t("查看上游配置")} <ArrowUpRight size={13}/></a>{initial.templateExtras?.length > 0 && <span>{t("上游还提供")} {initial.templateExtras.join('、')}{t("，请检查部署是否依赖这些文件。")}</span>}</p>}
-    {job && <section className={`deploy-job ${job.status === 'failed' ? 'failed' : job.status === 'succeeded' ? 'succeeded' : ''}`} aria-live="polite"><div className="deploy-job-head"><div><span className="deploy-job-label">{t("部署任务")}</span><strong>{job.step || t("等待执行")}</strong></div><span className="deploy-job-state">{job.status === 'succeeded' ? t("已完成") : job.status === 'failed' ? t("失败") : t("进行中")} · {(job.id || '').slice(0, 8)}</span>{saving && <button className="secondary-button" onClick={cancel}>{t("取消部署")}</button>}</div><pre className="deploy-job-logs">{job.logs || t("正在等待 Compose 输出…")}</pre></section>}
-    {job?.status === 'succeeded' && <div className="launcher-deploy-actions">
-      <button className="primary-button" onClick={() => setPublishJobId(job.id)} disabled={saving || readyToPublish}><Plus size={15}/>{t("发布到应用导航")}</button>
-      <button className="secondary-button" onClick={done} disabled={saving || readyToPublish}>{t("返回 Compose 项目")}</button>
-    </div>}
     <div className="deploy-form"><div className="deploy-name"><label htmlFor="project-name">{t("项目名称")}</label><input id="project-name" value={name} onChange={e => setName(e.target.value)} disabled={saving}/></div>
       <div className="compose-view-switch" role="group" aria-label={t("配置视图")}>
         <button type="button" className="secondary-button" aria-pressed={!showYaml} onClick={() => setShowYaml(false)}><Network size={15}/>{t("拓扑")}</button>
@@ -908,10 +903,14 @@ function DeployPage({ initial, close, done, openLauncher }) {
       <details className="deploy-extra" open={initial.templateSource && initial.environment ? true : undefined}><summary>{t("环境变量（.env）")}</summary><textarea aria-label={t("环境变量文件内容")} value={environment} onChange={e => setEnvironment(e.target.value)} placeholder={'APP_PORT=8080\nDB_PASSWORD=change-me'} spellCheck="false" disabled={saving}/></details>
       <details className="deploy-extra"><summary>{t("覆盖配置（compose.override.yml）")}</summary><textarea aria-label={t("Compose 覆盖文件内容")} value={override} onChange={e => setOverride(e.target.value)} placeholder={'services:\n  web:\n    environment:\n      LOG_LEVEL: debug'} spellCheck="false" disabled={saving}/></details>
       {error && <div className="form-error">{error}</div>}<div className="deploy-foot"><p><HardDrive size={15}/> {t("挂载目录数据会保留。建议将应用数据放在")} <code>/volume1/docker</code> {t("或")} <code>/share/Container</code>。</p><div className="deploy-submit-actions">
-        <button className="secondary-button" onClick={() => deploy(false)} disabled={saving || readyToPublish}>{t("部署服务")}</button>
-        <button className="primary-button" onClick={() => deploy(true)} disabled={saving || readyToPublish}>{saving ? t("部署进行中…") : t("部署并发布")} <ArrowUpRight size={15}/></button>
+        <button className="primary-button" onClick={deploy} disabled={saving || readyToPublish}>{saving ? t("部署进行中…") : t("部署服务")} <ArrowUpRight size={15}/></button>
       </div></div>
     </div>
+    {job && <section className={`deploy-job ${job.status === 'failed' ? 'failed' : job.status === 'succeeded' ? 'succeeded' : ''}`} aria-live="polite"><div className="deploy-job-head"><div><span className="deploy-job-label">{t("部署任务")}</span><strong>{job.step || t("等待执行")}</strong></div><span className="deploy-job-state">{job.status === 'succeeded' ? t("已完成") : job.status === 'failed' ? t("失败") : t("进行中")} · {(job.id || '').slice(0, 8)}</span>{saving && <button className="secondary-button" onClick={cancel}>{t("取消部署")}</button>}</div>{job.error && <p className="form-error" role="alert">{job.error}</p>}<pre className="deploy-job-logs">{job.logs?.trim() || t("正在等待 Compose 输出…")}</pre></section>}
+    {job?.status === 'succeeded' && <div className="launcher-deploy-actions">
+      <button className="primary-button" onClick={() => setPublishJobId(job.id)} disabled={saving || readyToPublish}><Plus size={15}/>{t("发布到应用导航")}</button>
+      <button className="secondary-button" onClick={done} disabled={saving || readyToPublish}>{t("返回 Compose 项目")}</button>
+    </div>}
   </div>
 }
 function LogsModal({ logs, close }) { return <Modal close={close}><div className="modal-title"><div><p className="eyebrow">LIVE LOGS</p><h2>{logs.name}</h2></div><button className="icon-button" onClick={close}><X size={17}/></button></div><pre className="log-view">{logs.body}</pre></Modal> }

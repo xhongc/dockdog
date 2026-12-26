@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -248,6 +247,16 @@ func dockerWithProgress(step string, progress func(string, string), args ...stri
 	return dockerWithProgressContext(context.Background(), step, progress, args...)
 }
 
+type dockerProgressWriter struct {
+	buffer bytes.Buffer
+	report func(string)
+}
+
+func (writer *dockerProgressWriter) Write(data []byte) (int, error) {
+	writer.report(string(data))
+	return writer.buffer.Write(data)
+}
+
 func dockerWithProgressContext(parent context.Context, step string, progress func(string, string), args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(parent, 15*time.Minute)
 	defer cancel()
@@ -258,44 +267,10 @@ func dockerWithProgressContext(parent context.Context, step string, progress fun
 	}
 	defer cleanup()
 	cmd.Env = append(os.Environ(), "DOCKER_CONFIG="+configDir)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	var output bytes.Buffer
-	var outputMu sync.Mutex
-	copyOutput := func(reader io.Reader) {
-		buf := make([]byte, 4096)
-		for {
-			n, readErr := reader.Read(buf)
-			if n > 0 {
-				chunk := string(buf[:n])
-				outputMu.Lock()
-				output.Write(buf[:n])
-				outputMu.Unlock()
-				progress(step, chunk)
-			}
-			if readErr != nil {
-				return
-			}
-		}
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	var readers sync.WaitGroup
-	readers.Add(2)
-	go func() { defer readers.Done(); copyOutput(stdout) }()
-	go func() { defer readers.Done(); copyOutput(stderr) }()
-	err = cmd.Wait()
-	readers.Wait()
-	outputMu.Lock()
-	result := bytes.TrimSpace(output.Bytes())
-	outputMu.Unlock()
+	output := &dockerProgressWriter{report: func(chunk string) { progress(step, chunk) }}
+	cmd.Stdout, cmd.Stderr = output, output
+	err := cmd.Run()
+	result := bytes.TrimSpace(output.buffer.Bytes())
 	if err != nil {
 		if parent.Err() != nil {
 			return nil, parent.Err()
@@ -911,8 +886,7 @@ func runComposeProjectUnlockedContext(ctx context.Context, name, yaml, action st
 	if err := writeFileAtomic(validationPath, []byte(yaml), 0600); err != nil {
 		return err
 	}
-	var runDocker func(string, ...string) ([]byte, error)
-	runDocker = func(step string, args ...string) ([]byte, error) {
+	runStep := func(step string, args ...string) ([]byte, error) {
 		if progress != nil {
 			return dockerWithProgressContext(ctx, step, progress, args...)
 		}
@@ -923,7 +897,7 @@ func runComposeProjectUnlockedContext(ctx context.Context, name, yaml, action st
 		composeArgs = append(composeArgs, "-f", overrideFile)
 	}
 	composeArgs = append(composeArgs, "config", "--format", "json")
-	normalized, err := dockerWithContext(ctx, 45*time.Second, composeArgs...)
+	normalized, err := runDocker(ctx, 45*time.Second, true, composeArgs...)
 	if err != nil {
 		if progress != nil {
 			progress("Compose 配置校验失败", err.Error())
@@ -945,7 +919,7 @@ func runComposeProjectUnlockedContext(ctx context.Context, name, yaml, action st
 			pullArgs = append(pullArgs, "-f", overrideFile)
 		}
 		pullArgs = append(pullArgs, "pull")
-		if output, err := runDocker("正在拉取镜像", pullArgs...); err != nil {
+		if output, err := runStep("正在拉取镜像", pullArgs...); err != nil {
 			if progress != nil {
 				progress("拉取镜像失败", err.Error())
 			}
@@ -966,7 +940,7 @@ func runComposeProjectUnlockedContext(ctx context.Context, name, yaml, action st
 	if command == "up" {
 		args = append(args, "-d")
 	}
-	_, err = runDocker("正在启动 Compose", args...)
+	_, err = runStep("正在启动 Compose", args...)
 	if progress != nil {
 		step := "Compose 启动失败"
 		if err == nil {
@@ -1082,7 +1056,7 @@ func verifyComposeProjectContext(ctx context.Context, name, file string, normali
 	}
 	var lastPending string
 	for attempt := 0; attempt < 16; attempt++ {
-		output, err := dockerWithContext(ctx, 8*time.Second, "compose", "-p", name, "-f", file, "ps", "--all", "--format", "json")
+		output, err := runDocker(ctx, 8*time.Second, true, "compose", "-p", name, "-f", file, "ps", "--all", "--format", "json")
 		if err != nil {
 			lastPending = err.Error()
 		} else {

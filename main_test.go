@@ -13,6 +13,36 @@ import (
 	"time"
 )
 
+func TestVerifyComposeIgnoresWarningsOnStderr(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DOCKDOG_DATA_DIR", dir)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	script := "#!/bin/sh\nprintf 'time=now level=warning\\n' >&2\nprintf '{\"Service\":\"web\",\"State\":\"running\"}\\n'\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyComposeProject("test-app", "compose.yml", []byte(`{"services":{"web":{}}}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDockerProgressCapturesBothStreams(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DOCKDOG_DATA_DIR", dir)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\nprintf 'pulling\\n'\nprintf 'started\\n' >&2\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var progress strings.Builder
+	output, err := dockerWithProgress("compose", func(_, chunk string) {
+		progress.WriteString(chunk)
+	}, "compose", "up", "-d")
+	if err != nil || !strings.Contains(progress.String(), "pulling") || !strings.Contains(progress.String(), "started") ||
+		string(output) != strings.TrimSpace(progress.String()) {
+		t.Fatalf("output = %q, progress = %q, error = %v", output, progress.String(), err)
+	}
+}
+
 func TestNormalizeComposeSeparatesDockerWarnings(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("DOCKDOG_DATA_DIR", dir)

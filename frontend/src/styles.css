@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+.deploy-page > .deploy-job { margin-top: 16px; }
+
 .compose-view-switch { display: flex; gap: 6px; margin-block: 12px; }
 .compose-view-switch button[aria-pressed="true"] { background: var(--surface-selected); color: var(--theme-accent-ink); }
 .compose-topology { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-block: 12px; }
