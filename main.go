@@ -705,46 +705,71 @@ func imageUpdate(image string) (map[string]any, error) {
 	if image == "" {
 		return nil, fmt.Errorf("镜像名称为空")
 	}
-	localRaw, err := docker("image", "inspect", "--format", "{{json .RepoDigests}}", image)
+	local, err := inspectImage(image)
 	if err != nil {
-		return nil, err
-	}
-	var localDigests []string
-	if err := json.Unmarshal(localRaw, &localDigests); err != nil {
 		return nil, err
 	}
 	remoteRaw, err := docker("manifest", "inspect", "--verbose", image)
 	if err != nil {
 		return nil, err
 	}
-	var descriptors []struct {
+	remoteDigest, updated, err := compareImageManifests(local, remoteRaw)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"image": image, "local": local.RepoDigests, "remote": remoteDigest, "updateAvailable": updated}, nil
+}
+
+func compareImageManifests(local imageDetails, raw []byte) (string, bool, error) {
+	type manifestEntry struct {
 		Descriptor struct {
-			Digest string `json:"digest"`
+			Digest   string `json:"digest"`
+			Platform struct {
+				OS           string `json:"os"`
+				Architecture string `json:"architecture"`
+			} `json:"platform"`
 		} `json:"Descriptor"`
-	}
-	if json.Unmarshal(remoteRaw, &descriptors) != nil {
-		var descriptor struct {
-			Descriptor struct {
+		SchemaV2Manifest struct {
+			Config struct {
 				Digest string `json:"digest"`
-			} `json:"Descriptor"`
-		}
-		if err := json.Unmarshal(remoteRaw, &descriptor); err != nil {
-			return nil, fmt.Errorf("无法读取 Registry digest")
-		}
-		descriptors = append(descriptors, descriptor)
-	}
-	remoteDigest := ""
-	if len(descriptors) > 0 {
-		remoteDigest = descriptors[0].Descriptor.Digest
-	}
-	updated := remoteDigest != ""
-	for _, digest := range localDigests {
-		if strings.HasSuffix(digest, "@"+remoteDigest) {
-			updated = false
-			break
+			} `json:"config"`
 		}
 	}
-	return map[string]any{"image": image, "local": localDigests, "remote": remoteDigest, "updateAvailable": updated}, nil
+	var entries []manifestEntry
+	if json.Unmarshal(raw, &entries) != nil {
+		var entry manifestEntry
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			return "", false, fmt.Errorf("无法读取 Registry digest")
+		}
+		entries = append(entries, entry)
+	}
+	remote := ""
+	for _, entry := range entries {
+		descriptor := entry.Descriptor
+		platform := descriptor.Platform
+		if descriptor.Digest == "" || (platform.OS != "" && platform.OS != local.OS) ||
+			(platform.Architecture != "" && platform.Architecture != local.Architecture) {
+			continue
+		}
+		if entry.SchemaV2Manifest.Config.Digest != "" && entry.SchemaV2Manifest.Config.Digest == local.ID {
+			return descriptor.Digest, false, nil
+		}
+		for _, digest := range local.RepoDigests {
+			if strings.HasSuffix(digest, "@"+descriptor.Digest) {
+				return descriptor.Digest, false, nil
+			}
+		}
+		if remote == "" {
+			remote = descriptor.Digest
+		}
+	}
+	if remote == "" {
+		return "", false, fmt.Errorf("Registry 未返回适用于本地平台的镜像摘要")
+	}
+	if len(local.RepoDigests) == 0 {
+		return "", false, fmt.Errorf("本地镜像缺少仓库摘要，无法判断是否有更新")
+	}
+	return remote, true, nil
 }
 
 func jsonResponse(w http.ResponseWriter, value any, status int) {

@@ -1,3 +1,4 @@
+import { useConfirm } from './ConfirmDialog.jsx'
 import { language, t } from './i18n.js'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
@@ -206,6 +207,7 @@ function Capabilities({ manifest, tab, setTab, history, currentSessionId, onOpen
 }
 
 export default function AgentPage({ api, expanded, setExpanded, onOpenSettings, onLauncher }) {
+  const confirmAction = useConfirm()
   const [manifest, setManifest] = useState(null)
   const [manifestError, setManifestError] = useState('')
   const [sessionId, setSessionId] = useState(savedSessionId)
@@ -355,9 +357,9 @@ export default function AgentPage({ api, expanded, setExpanded, onOpenSettings, 
     } finally { setApprovingId('') }
   }
 
-  const resetConversation = () => {
+  const resetConversation = async () => {
     if (busyRun) return
-    if (runs.length && !window.confirm(t("新建 Agent 对话？当前对话视图会清空，历史记录仍会保留。"))) return
+    if (runs.length && !await confirmAction(t("新建 Agent 对话？当前对话视图会清空，历史记录仍会保留。"))) return
     setSessionId(''); storeSessionId(''); setRuns([]); setActiveRunId(''); setInput(''); setError('')
     setShowTools(false)
     followReply.current = true

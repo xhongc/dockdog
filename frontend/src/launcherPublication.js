@@ -1,14 +1,19 @@
-export function launcherAddressSuggestions(containers, hostname) {
+export function deploymentPublicationDraft(project, accessUrls, hostname) {
   const addresses = new Set()
-  for (const container of containers) {
-    if (container.state !== 'running') continue
-    for (const binding of (container.ports || '').split(',')) {
-      const match = /:(\d+)->(\d+)\/tcp$/.exec(binding.trim())
-      if (!match) continue
-      const [, port, target] = match
-      const scheme = port === '443' || target === '443' ? 'https' : 'http'
-      addresses.add(new URL(`${scheme}://${hostname}:${port}`).href)
+  for (const value of accessUrls) {
+    try {
+      const address = new URL(value)
+      if (!['http:', 'https:'].includes(address.protocol)) continue
+      address.hostname = hostname
+      addresses.add(address.href)
+    } catch {
+      continue
     }
   }
-  return [...addresses]
+  return {
+    publish: true,
+    name: project.slice(0, 60),
+    url: addresses.size === 1 ? addresses.values().next().value : '',
+    addresses: [...addresses],
+  }
 }

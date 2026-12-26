@@ -822,3 +822,29 @@ func TestLauncherPublicationAPI(t *testing.T) {
 		t.Fatalf("unexpected app list: %+v", result.Apps)
 	}
 }
+
+func TestCompareImageManifests(t *testing.T) {
+	local := imageDetails{
+		ID: "sha256:local-config", RepoDigests: []string{"example/app@sha256:index"},
+		OS: "linux", Architecture: "arm64",
+	}
+	remote := []byte(`[
+		{"Descriptor":{"digest":"sha256:amd","platform":{"os":"linux","architecture":"amd64"}}},
+		{"Descriptor":{"digest":"sha256:arm","platform":{"os":"linux","architecture":"arm64"}},"SchemaV2Manifest":{"config":{"digest":"sha256:local-config"}}}
+	]`)
+	if digest, updated, err := compareImageManifests(local, remote); err != nil || updated || digest != "sha256:arm" {
+		t.Fatalf("same arm64 config: %q %t %v", digest, updated, err)
+	}
+	local.ID = "sha256:older-config"
+	if digest, updated, err := compareImageManifests(local, remote); err != nil || !updated || digest != "sha256:arm" {
+		t.Fatalf("updated arm64 image: %q %t %v", digest, updated, err)
+	}
+	single := []byte(`{"Descriptor":{"digest":"sha256:index"}}`)
+	if digest, updated, err := compareImageManifests(local, single); err != nil || updated || digest != "sha256:index" {
+		t.Fatalf("same repository digest: %q %t %v", digest, updated, err)
+	}
+	local.Architecture = "s390x"
+	if _, _, err := compareImageManifests(local, remote); err == nil {
+		t.Fatal("a missing platform should produce an inconclusive result")
+	}
+}
