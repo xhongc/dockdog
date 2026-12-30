@@ -1,7 +1,7 @@
 import { changeLanguage, language, languages, t } from './i18n.js'
 import { lazy, StrictMode, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, Check, CircleHelp, Clock3, Container, Copy, FileCode2, GripVertical, HardDrive, Image, Info, KeyRound, LayoutDashboard, Lightbulb, LockKeyhole, LogOut, Menu, Moon, Network, Pencil, Play, Plus, RefreshCw, Search, Server, Settings2, Square, Star, Terminal, TerminalSquare, Trash2, UserRound, X, WandSparkles } from 'lucide-react'
+import { Activity, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, Check, CircleHelp, Clock3, Container, Copy, FileCode2, GripVertical, HardDrive, Image, Info, KeyRound, LayoutDashboard, Lightbulb, LockKeyhole, LogOut, Menu, Moon, Network, PanelLeftClose, PanelLeftOpen, Pencil, Play, Plus, RefreshCw, Search, Server, Settings2, Square, Star, Terminal, TerminalSquare, Trash2, UserRound, X, WandSparkles } from 'lucide-react'
 import AgentPage from './AgentPage.jsx'
 import { ConfirmProvider, useConfirm } from './ConfirmDialog.jsx'
 import { composeImportName, importComposeBatch, isComposeYAML, readComposeFolder } from './composeImport.js'
@@ -21,6 +21,8 @@ const templates = [
 const api = async (url, options) => { const response = await fetch(url, options); const data = await response.json(); if (!response.ok) throw new Error(data.error || t("请求失败")); return data }
 const themeStorageKey = 'dockdog.theme'
 const savedTheme = () => { try { return localStorage.getItem(themeStorageKey) === 'light' ? 'light' : 'dark' } catch { return 'dark' } }
+const sidebarStorageKey = 'dockdog.sidebar'
+const savedSidebarCollapsed = () => { try { return localStorage.getItem(sidebarStorageKey) === 'collapsed' } catch { return false } }
 
 function LanguageSelect() {
   return <label className="language-select">
@@ -48,6 +50,7 @@ function App() {
   const confirmAction = useConfirm()
   const [containers, setContainers] = useState([]), [resourceStats, setResourceStats] = useState({}), [engineError, setEngineError] = useState(''), [loading, setLoading] = useState(true)
   const [theme, setTheme] = useState(savedTheme)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(savedSidebarCollapsed)
   const [launcherDraft, setLauncherDraft] = useState(null)
   const [view, setCurrentView] = useState(viewFromPath), [query, setQuery] = useState(''), [containerFilter, setContainerFilter] = useState('running'), [compose, setCompose] = useState(null), [deployReturn, setDeployReturn] = useState('overview'), [agentOpen, setAgentOpen] = useState(false), [logs, setLogs] = useState(null), [terminal, setTerminal] = useState(null), [toast, setToast] = useState('')
   const [authRequired, setAuthRequired] = useState(true), [authenticated, setAuthenticated] = useState(false), [sessionReady, setSessionReady] = useState(false), [dockerVersion, setDockerVersion] = useState(''), [storage, setStorage] = useState(null), [containerDetails, setContainerDetails] = useState(null), [containerActionBusy, setContainerActionBusy] = useState(false)
@@ -60,6 +63,7 @@ function App() {
   }
   useEffect(() => { boot() }, [])
   useEffect(() => { document.documentElement.dataset.theme = theme; try { localStorage.setItem(themeStorageKey, theme) } catch {} }, [theme])
+  useEffect(() => { try { localStorage.setItem(sidebarStorageKey, sidebarCollapsed ? 'collapsed' : 'expanded') } catch {} }, [sidebarCollapsed])
   useEffect(() => { const onPopState = () => setCurrentView(viewFromPath()); window.addEventListener('popstate', onPopState); return () => window.removeEventListener('popstate', onPopState) }, [])
   useEffect(() => { if (!authenticated) return undefined; const timer = setInterval(load, 15000); return () => clearInterval(timer) }, [authenticated])
   const running = containers.filter(item => item.state === 'running').length
@@ -80,8 +84,8 @@ function App() {
   if (authRequired && !authenticated) return <Login onSuccess={() => { setAuthenticated(true); boot() }} />
   const openLauncher = draft => { setLauncherDraft(draft); setView('launcher'); load() }
   return <>{view === 'launcher' ? <AppLauncher initialDraft={launcherDraft} clearInitialDraft={() => setLauncherDraft(null)} openConsole={() => setView('overview')} theme={theme} setTheme={setTheme} />
-    : <div className="app-shell">
-    <Sidebar view={view} setView={setView} storage={storage} logout={logout} theme={theme} setTheme={setTheme} />
+    : <div className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+    <Sidebar view={view} setView={setView} storage={storage} logout={logout} theme={theme} setTheme={setTheme} collapsed={sidebarCollapsed} onToggleCollapsed={() => setSidebarCollapsed(value => !value)} />
     <main className="content"><header className="topbar"><div className="mobile-brand"><img className="brand-mark brand-logo" src={dockdogLogo} alt=""/><strong>dockdog</strong></div><div className="crumb"><span className="muted">{t("本地 NAS")}</span><span>/</span><strong>{{overview:t("运行概览"),templates:t("应用模板"),compose:'Compose 项目',images:t("镜像"),volumes:t("数据卷"),networks:t("网络"),ports:t("端口管理"),registries:t("仓库凭据"),updates:t("自动化任务"),settings:t("设置"),deploy:t("部署应用")}[view]}</strong></div><div className="top-actions"><span className={`connection ${engineError ? 'offline' : ''}`}><i />{engineError ? t("Docker 未连接") : `Docker ${dockerVersion || t("已连接")}`}</span><ThemeToggle theme={theme} setTheme={setTheme}/><select className="mobile-view-select" aria-label={t("选择页面")} value={view === 'deploy' ? 'overview' : view} onChange={e => setView(e.target.value)}><option value="launcher">{t("应用导航")}</option><option value="overview">{t("容器")}</option><option value="templates">{t("应用模板")}</option><option value="compose">{t("Compose 项目")}</option><option value="images">{t("镜像")}</option><option value="volumes">{t("数据卷")}</option><option value="networks">{t("网络")}</option><option value="ports">{t("端口管理")}</option><option value="registries">{t("仓库")}</option><option value="updates">{t("自动化任务")}</option><option value="settings">{t("设置")}</option></select><details className="profile-menu"><summary aria-label={t("账户菜单")}><UserRound size={19}/></summary><div className="profile-dropdown"><button onClick={() => setView('settings')}><Settings2 size={16}/>{t("设置")}</button><button><CircleHelp size={16}/>{t("帮助文档")}</button></div></details></div></header>
       {view === 'overview' && <Overview containers={filtered} all={containers} running={running} filter={containerFilter} setFilter={setContainerFilter} stats={resourceStats} storage={storage} engineError={engineError} loading={loading} query={query} setQuery={setQuery} reload={load} act={act} remove={remove} showLogs={showLogs} openTerminal={item => setTerminal(item)} showDetails={showContainerDetails} openCompose={openDeploy} />}
       {view === 'templates' && <Templates onSelect={template => openDeploy({ name: template.id || template.name.toLowerCase(), yaml: template.compose, environment: template.environment, templateSource: template.source, templateExtras: template.extras })} />}
@@ -442,10 +446,18 @@ function AppLauncher({ openConsole, theme, setTheme, initialDraft, clearInitialD
   </main>
 }
 
-function Sidebar({ view, setView, storage, logout, theme, setTheme }) {
+function Sidebar({ view, setView, storage, logout, theme, setTheme, collapsed, onToggleCollapsed }) {
   const used = storage?.usedPercent || 0
-  return <aside className="sidebar">
-    <div className="brand"><img className="brand-mark brand-logo" src={dockdogLogo} alt=""/><div><strong>dockdog</strong><small>{t("NAS Docker 控制台")}</small></div></div>
+  const toggleLabel = collapsed ? t("展开侧边栏") : t("收起侧边栏")
+  const storageTitle = storage?.error ? t("未接入") : storage ? `${t("存储空间")} ${used.toFixed(0)}%` : t("存储空间")
+  return <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`}>
+    <div className="brand">
+      <img className="brand-mark brand-logo" src={dockdogLogo} alt=""/>
+      <div className="brand-text"><strong>dockdog</strong><small>{t("NAS Docker 控制台")}</small></div>
+      <button type="button" className="sidebar-toggle" onClick={onToggleCollapsed} aria-label={toggleLabel} title={toggleLabel} aria-expanded={!collapsed}>
+        {collapsed ? <PanelLeftOpen size={16}/> : <PanelLeftClose size={16}/>}
+      </button>
+    </div>
     <nav>
       <span className="nav-label">{t("工作区")}</span>
       <NavItem icon={<LayoutDashboard size={17}/>} label={t("容器")} active={view === 'overview'} onClick={() => setView('overview')} />
@@ -462,10 +474,18 @@ function Sidebar({ view, setView, storage, logout, theme, setTheme }) {
       <NavItem icon={<WandSparkles size={17}/>} label={t("自动化任务")} active={view === 'updates'} onClick={() => setView('updates')} />
       <NavItem icon={<Settings2 size={17}/>} label={t("设置")} active={view === 'settings'} onClick={() => setView('settings')} />
     </nav>
-    <div className="sidebar-bottom"><div className="storage-card"><div className="storage-row"><span><HardDrive size={15}/> {t("存储空间")}</span><span className={storage && !storage.writable ? 'warning-text' : 'muted'}>{storage?.error ? t("未接入") : storage ? `${used.toFixed(0)}%` : t("读取中")}</span></div><div className="storage-track"><span style={{ width: `${Math.min(100, used)}%` }} /></div><small>{storage?.writable === false ? t("数据目录不可写") : storage?.path || t("连接 NAS 数据目录后显示使用情况")}</small></div><ThemeToggle theme={theme} setTheme={setTheme}/><button className="sidebar-link" onClick={logout}><LogOut size={16}/> {t("退出登录")}</button></div>
+    <div className="sidebar-bottom">
+      <div className="storage-card" title={storageTitle}>
+        <div className="storage-row"><span><HardDrive size={15}/> {t("存储空间")}</span><span className={storage && !storage.writable ? 'warning-text' : 'muted'}>{storage?.error ? t("未接入") : storage ? `${used.toFixed(0)}%` : t("读取中")}</span></div>
+        <div className="storage-track"><span style={{ width: `${Math.min(100, used)}%` }} /></div>
+        <small>{storage?.writable === false ? t("数据目录不可写") : storage?.path || t("连接 NAS 数据目录后显示使用情况")}</small>
+      </div>
+      <ThemeToggle theme={theme} setTheme={setTheme}/>
+      <button className="sidebar-link" onClick={logout} title={t("退出登录")} aria-label={t("退出登录")}><LogOut size={16}/> <span>{t("退出登录")}</span></button>
+    </div>
   </aside>
 }
-function NavItem({ icon, label, active, onClick }) { return <button className={`nav-item ${active ? 'active' : ''}`} onClick={onClick}>{icon}<span>{label}</span>{active && <i />}</button> }
+function NavItem({ icon, label, active, onClick }) { return <button className={`nav-item ${active ? 'active' : ''}`} onClick={onClick} title={label} aria-label={label} aria-current={active ? 'page' : undefined}>{icon}<span>{label}</span>{active && <i />}</button> }
 
 function SettingsPage() {
   const [data, setData] = useState(null), [hours, setHours] = useState(24), [error, setError] = useState(''), [message, setMessage] = useState(''), [busy, setBusy] = useState(false)
