@@ -567,7 +567,7 @@
   "执行结果": ["Result","執行結果"],
   "待审批操作": ["Pending actions","待核准操作"],
   "需要你的审批": ["Your approval is required","需要你的核准"],
-  "以下高风险操作由模型发起，Dockdog 不会自动执行。逐项决定后提交；如配置中有密钥占位符，请在这里填写对应值。": ["Review each proposed action and enter any required secrets before submitting your decisions.","以下高風險操作由模型發起，Dockdog 不會自動執行。逐項決定後提交；如設定中有密鑰佔位符，請在這裡填寫對應值。"],
+  "以下高风险操作正在等待你的决定。逐项决定后提交；如配置中有密钥占位符，请在这里填写对应值。": ["Review each pending high-risk action and enter any required secrets before submitting your decisions.","以下高風險操作正在等待你的決定。逐項決定後提交；如設定中有密鑰佔位符，請在這裡填寫對應值。"],
   "调用参数（敏感值已隐藏）": ["Arguments (sensitive values hidden)","調用參數（敏感值已隱藏）"],
   "操作影响预览": ["Impact preview","操作影響預覽"],
   "需要你填写的密钥（仅用于本次执行，不保存、不发送给模型）": ["Secrets required for this run (used once, never saved or sent to the model)","需要你填寫的密鑰（僅用於本次執行，不儲存、不發送給模型）"],
@@ -628,5 +628,12 @@
   "收到右侧": ["Dock on the right","收到右側"],
   "所选文件夹的根目录没有 compose.yaml、compose.yml 或 docker-compose.yaml/yml": ["No compose.yaml, compose.yml, or docker-compose.yaml/yml in the selected folder","所選資料夾的根目錄沒有 compose.yaml、compose.yml 或 docker-compose.yaml/yml"],
   "文件夹中的 Compose 配置合计不能超过 2 MiB": ["The combined Compose configuration must be at most 2 MiB","資料夾中的 Compose 設定合計不能超過 2 MiB"],
-  "配置编码后超过部署请求的 2 MiB 上限，请精简配置": ["The encoded deployment request exceeds 2 MiB. Reduce the configuration size.","設定編碼後超過部署請求的 2 MiB 上限，請精簡設定"]
+  "配置编码后超过部署请求的 2 MiB 上限，请精简配置": ["The encoded deployment request exceeds 2 MiB. Reduce the configuration size.","設定編碼後超過部署請求的 2 MiB 上限，請精簡設定"],
+  "开启 YOLO 模式（高风险操作自动执行，无需逐项审批）": ["Enable YOLO mode (run high-risk actions without per-action approval)","開啟 YOLO 模式（高風險操作自動執行，無需逐項審批）"],
+  "开启后，Agent 对部署、删除、停止、重启和修改自动化任务等高风险操作只生成预览并自动执行，不再暂停等待逐项审批；仍需你填写新密钥时会暂停。请仅在可信环境使用。": ["When enabled, the Agent previews and automatically executes high-risk actions such as deploying, deleting, stopping, restarting, and editing automation tasks without pausing for per-action approval. It still pauses when you must enter new secrets. Use only in a trusted environment.","開啟後，Agent 對部署、刪除、停止、重啟和修改自動化任務等高風險操作只產生預覽並自動執行，不再暫停等待逐項審批；仍需你填寫新密鑰時會暫停。請僅在可信環境使用。"],
+  "YOLO 模式已开启": ["YOLO mode is on","YOLO 模式已開啟"],
+  "高风险操作会在预览后自动执行，不再逐项等待你的审批；仅当需要你填写新的密钥时才会暂停。": ["High-risk actions run automatically after a preview without waiting for your approval. The Agent only pauses when you need to enter new secrets.","高風險操作會在預覽後自動執行，不再逐項等待你的審批；僅當需要你填寫新的密鑰時才會暫停。"],
+  "YOLO 模式已开启：模型可通过下列受控工具操作 NAS，高风险工具会自动执行，仅缺少新密钥时等待你填写。": ["YOLO mode is on: the model uses the tools below to manage your NAS. High-risk tools run automatically unless new secrets are needed from you.","YOLO 模式已開啟：模型可透過下列受控工具操作 NAS，高風險工具會自動執行，僅缺少新密鑰時等待你填寫。"],
+  "它会先读取状态、按需调用工具；YOLO 模式已开启，高风险写操作会在预览后自动执行。试试：": ["The Agent checks your services and previews high-risk changes, which then run automatically in YOLO mode. Try:","它會先讀取狀態、按需調用工具；YOLO 模式已開啟，高風險寫操作會在預覽後自動執行。試試："],
+  "模型和 API 地址已更新，YOLO 模式已开启": ["Model and API URL updated; YOLO mode is on","模型和 API 地址已更新，YOLO 模式已開啟"]
 }

@@ -4,7 +4,8 @@
   "version": "0.2.0",
   "type": "module",
   "scripts": {
-    "build": "vite --config frontend/vite.config.js build"
+    "build": "vite --config frontend/vite.config.js build",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@tailwindcss/vite": "latest",
@@ -17,5 +18,8 @@
     "tailwindcss": "latest",
     "vite": "latest",
     "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
   }
 }

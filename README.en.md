@@ -46,6 +46,7 @@ services:
       DOCKDOG_AI_API_KEY: ${DOCKDOG_AI_API_KEY:-}
       DOCKDOG_AGENT_TOKEN: ${DOCKDOG_AGENT_TOKEN:-}
       DOCKDOG_AGENT_APPROVAL_TOKEN: ${DOCKDOG_AGENT_APPROVAL_TOKEN:-}
+      DOCKDOG_AGENT_YOLO: ${DOCKDOG_AGENT_YOLO:-}
       DOCKDOG_DATA_DIR: /data
       DOCKDOG_STORAGE_PATH: /data
     ports:
@@ -111,6 +112,7 @@ Make the Docker Hub repository Public for anonymous pulls. Set `DOCKDOG_IMAGE=yo
 | `DOCKDOG_AI_API_KEY` | Server-side Agent API key; it is never shown in the UI |
 | `DOCKDOG_AGENT_TOKEN` | Bearer token for external Agents calling `/api/agent/*`; it can start runs and invoke tools but cannot approve. When empty, only a signed-in browser session can use these endpoints |
 | `DOCKDOG_AGENT_APPROVAL_TOKEN` | Optional separate approval token: it can only view runs and submit approvals, never start runs or invoke tools. Use a different random value from `DOCKDOG_AGENT_TOKEN` |
+| `DOCKDOG_AGENT_YOLO` | Default YOLO mode before any Agent settings are saved: `1`/`true`/`yes`/`on` runs high-risk tools automatically after a preview without per-action approval (except calls that need new user-provided secrets). Once settings are saved from the UI, the saved value wins |
 | `DOCKDOG_AGENT_DEPLOY_WAIT_SECONDS` | How long `deploy_project` waits for a deployment to finish; defaults to `180` and is clamped to 10–600 |
 
 Agent example:
@@ -180,7 +182,8 @@ Run statuses: `queued`, `running`, `awaiting_approval`, `completed`, `failed`. S
 
 ### Approval and security semantics
 
-- High-risk tools (`risk=high`) are never executed directly by the model. Direct HTTP calls must either carry `"approved": true` or go through the human approval flow during a run.
+- High-risk tools (`risk=high`) are not executed directly by the model by default. Direct HTTP calls must either carry `"approved": true` or go through the human approval flow during a run.
+- YOLO mode is off by default. Enable it in Settings → Agent model, or set `DOCKDOG_AGENT_YOLO` (`1`/`true`/`yes`/`on`) before the first startup while no settings have been saved; saved UI settings take precedence afterward. When enabled, high-risk tools in the new runtime still run `Inspect` for a preview and record the step, then execute automatically without entering `awaiting_approval`. The run only pauses when a call contains `DOCKDOG_SECRET_*` placeholders that cannot be reused from the project and need new values from the user. Secrets are still substituted in memory only, every invocation remains audited, `/api/agent/manifest` reports `runtime.yolo`, and direct tool invocations no longer require `approved: true`. The legacy `/api/ai/*` agent also skips per-action approval, except `deploy_draft` drafts containing `DOCKDOG_SECRET_*` markers still require approval to collect passwords.
 - Separation of duties: `DOCKDOG_AGENT_TOKEN` can start runs and invoke tools but can never approve — `POST /api/agent/runs/{id}/approve` returns `403` with `"approvalRequired": true`. Only a signed-in browser session or the separately configured `DOCKDOG_AGENT_APPROVAL_TOKEN` may approve, and the approval token can only call `GET /api/agent/manifest`, `GET /api/agent/runs`, `GET /api/agent/runs/{id}`, and `POST /api/agent/runs/{id}/approve`. If both variables hold the same value, the caller only gets the agent token's rights and still cannot approve.
 - Dangerous Compose settings are blocked server-side: `preflight_compose` and `deploy_project` inspect the normalized config (after overrides, anchors, and short syntax are expanded) for `privileged`, `host` in `network_mode` / `pid` / `ipc` / `uts` / `userns_mode` / `cgroup`, dangerous `cap_add` values (`ALL`, `SYS_ADMIN`, `SYS_MODULE`, `SYS_PTRACE`, `SYS_RAWIO`, `DAC_READ_SEARCH`), `security_opt` containing `unconfined` or `label:disable`, host `devices`, and mounts of `docker.sock` / `podman.sock` / `containerd.sock`. When any are found, `preflight_compose` reports them in `safetyIssues` and `deploy_project` fails immediately so the model can fix the config (`beginComposeDeployment` returns `422` with `safetyIssues`); the call never reaches approval or deployment. Manual deployments in the Compose editor are not restricted: `/api/compose` does not enforce this, and `/api/compose/preflight` merely returns `safetyIssues`, which the editor shows as a confirmation notice.
 - Tool arguments are redacted before they are written to runs, steps, and messages: values of keys such as `password`, `apiKey`, and `token`, plus password-like variables in `.env` and Compose files, are replaced with `[已隐藏]`. The only exception is the `DOCKDOG_SECRET_<UPPER_NAME>` placeholder, which is preserved so the approval card knows which secrets to collect.

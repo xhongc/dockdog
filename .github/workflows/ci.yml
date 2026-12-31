@@ -27,6 +27,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: node --test frontend/src/agentDraft.test.js
+      - run: npx playwright install --with-deps chrome
+      - run: E2E_SKIP_WEB_BUILD=1 npm run test:e2e
       - run: docker compose config --quiet
         env:
           DOCKDOG_PASSWORD: ci-only-password

@@ -25,6 +25,16 @@ type aiDraft struct {
 type aiSettings struct {
 	Model   string `json:"model"`
 	BaseURL string `json:"baseUrl"`
+	Yolo    bool   `json:"yolo"`
+}
+
+// envFlag reports whether an environment variable is set to a truthy value.
+func envFlag(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }
 
 func loadAISettings() (aiSettings, error) {
@@ -33,13 +43,27 @@ func loadAISettings() (aiSettings, error) {
 		return aiSettings{}, err
 	}
 	if !saved {
-		return aiSettings{Model: strings.TrimSpace(os.Getenv("DOCKDOG_AI_MODEL")), BaseURL: strings.TrimSpace(os.Getenv("DOCKDOG_AI_BASE_URL"))}, nil
+		return aiSettings{
+			Model:   strings.TrimSpace(os.Getenv("DOCKDOG_AI_MODEL")),
+			BaseURL: strings.TrimSpace(os.Getenv("DOCKDOG_AI_BASE_URL")),
+			Yolo:    envFlag("DOCKDOG_AGENT_YOLO"),
+		}, nil
 	}
 	var settings aiSettings
 	if err := json.Unmarshal([]byte(value), &settings); err != nil {
 		return aiSettings{}, err
 	}
 	return settings, nil
+}
+
+// agentYoloEnabled reports whether the global YOLO mode is active. Read errors
+// fall back to false so a broken settings row can never disable approvals.
+func agentYoloEnabled() bool {
+	settings, err := loadAISettings()
+	if err != nil {
+		return false
+	}
+	return settings.Yolo
 }
 
 func saveAISettings(settings aiSettings) (aiSettings, error) {
@@ -83,7 +107,11 @@ func aiSettingsHandler(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
 			return
 		}
-		recordAudit(r, "ai.settings_updated", "模型和 API 地址已更新")
+		detail := "模型和 API 地址已更新"
+		if saved.Yolo {
+			detail = "模型和 API 地址已更新，YOLO 模式已开启"
+		}
+		recordAudit(r, "ai.settings_updated", detail)
 		jsonResponse(w, saved, http.StatusOK)
 	default:
 		jsonResponse(w, map[string]string{"error": "不支持此操作"}, http.StatusMethodNotAllowed)
@@ -92,11 +120,11 @@ func aiSettingsHandler(w http.ResponseWriter, r *http.Request) {
 
 // OpenAI 兼容的聊天消息与工具调用类型。
 type llmMessage struct {
-	Role       string         `json:"role"`
-	Content    string         `json:"content"`
-	ToolCalls  []llmToolCall  `json:"tool_calls,omitempty"`
-	ToolCallID string         `json:"tool_call_id,omitempty"`
-	Name       string         `json:"name,omitempty"`
+	Role       string        `json:"role"`
+	Content    string        `json:"content"`
+	ToolCalls  []llmToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string        `json:"tool_call_id,omitempty"`
+	Name       string        `json:"name,omitempty"`
 }
 
 type llmToolCall struct {
@@ -109,8 +137,8 @@ type llmToolCall struct {
 }
 
 type llmTool struct {
-	Type     string           `json:"type"`
-	Function llmToolFunction  `json:"function"`
+	Type     string          `json:"type"`
+	Function llmToolFunction `json:"function"`
 }
 
 type llmToolFunction struct {
@@ -132,7 +160,7 @@ const (
 )
 
 var llmHTTPClient = &http.Client{
-	Timeout: 2 * time.Minute,
+	Timeout:       2 * time.Minute,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
@@ -146,10 +174,10 @@ func chatCompletion(ctx context.Context, messages []llmMessage, tools []llmTool,
 		return llmResult{}, errors.New("请先在设置页配置 AI 模型和 API 地址")
 	}
 	body := struct {
-		Model    string        `json:"model"`
-		Messages []llmMessage  `json:"messages"`
-		Tools    []llmTool     `json:"tools,omitempty"`
-		Stream   bool          `json:"stream"`
+		Model    string       `json:"model"`
+		Messages []llmMessage `json:"messages"`
+		Tools    []llmTool    `json:"tools,omitempty"`
+		Stream   bool         `json:"stream"`
 	}{Model: settings.Model, Messages: messages, Tools: tools, Stream: true}
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -215,8 +243,8 @@ func llmErrorMessage(body io.Reader) string {
 }
 
 type llmStreamDelta struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role      string `json:"role"`
+	Content   string `json:"content"`
 	ToolCalls []struct {
 		Index    int    `json:"index"`
 		ID       string `json:"id"`

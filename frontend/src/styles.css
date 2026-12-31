@@ -1158,3 +1158,9 @@ tbody tr:hover { background: rgba(255,255,255,.045); }
 [data-theme="light"] .sidebar.collapsed .nav-label { background: rgba(40,60,48,.12); }
 
 .sidebar.collapsed .brand .sidebar-toggle { margin-left: 0; }
+
+.settings-yolo-note { display: flex; align-items: flex-start; gap: 7px; margin: 0; padding: 9px 11px; border: 1px solid rgba(240,181,168,.35); border-radius: 6px; background: rgba(240,181,168,.08); color: #f0b5a8; font-size: 10.5px; line-height: 1.55; }.settings-yolo-note svg { flex: 0 0 auto; margin-top: 1px; }
+.aw-banner.is-danger { border-color: rgba(240,140,120,.45); background: rgba(240,140,120,.1); }.aw-banner.is-danger > svg { color: #f0b5a8; }
+[data-theme="light"] .settings-yolo-note { border-color: #e6b7ac; background: #fdf1ee; color: #9a4032; }
+[data-theme="light"] .aw-banner.is-danger { border-color: #e6b7ac; background: #fdf1ee; }
+[data-theme="light"] .aw-banner.is-danger > svg { color: #9a4032; }

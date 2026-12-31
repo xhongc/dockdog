@@ -2,3 +2,6 @@
 .dockdog/
 node_modules/
 deepfork-out/
+e2e/.tmp/
+test-results/
+playwright-report/

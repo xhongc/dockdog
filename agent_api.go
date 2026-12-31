@@ -200,11 +200,18 @@ func handleAgentAPI(w http.ResponseWriter, r *http.Request, path string) bool {
 			return true
 		}
 		settings, _ := loadAISettings()
+		yolo := settings.Yolo
+		description := "面向 NAS Docker 运维的 Agent 原生控制面：能力可发现、工具可调用、写操作需审批、执行全程审计。"
+		approvalPolicy := "Tools with risk=high pause the run and require an explicit decision before execution. Approval must come from a signed-in browser session or the separate DOCKDOG_AGENT_APPROVAL_TOKEN; DOCKDOG_AGENT_TOKEN cannot approve."
+		if yolo {
+			description = "面向 NAS Docker 运维的 Agent 原生控制面：能力可发现、工具可调用、YOLO 模式下高风险操作预览后自动执行、执行全程审计。"
+			approvalPolicy = "YOLO mode is enabled: tools with risk=high execute automatically after a server-side preview without waiting for approval, except calls that still require new secrets from the user. Every invocation remains audited."
+		}
 		jsonResponse(w, map[string]any{
 			"name":          "dockdog",
 			"title":         "Dockdog NAS Docker Agent",
 			"agentProtocol": "dockdog.agent/v1",
-			"description":   "面向 NAS Docker 运维的 Agent 原生控制面：能力可发现、工具可调用、写操作需审批、执行全程审计。",
+			"description":   description,
 			"auth": map[string]any{
 				"browserSession":       true,
 				"bearerToken":          strings.TrimSpace(os.Getenv("DOCKDOG_AGENT_TOKEN")) != "",
@@ -218,6 +225,7 @@ func handleAgentAPI(w http.ResponseWriter, r *http.Request, path string) bool {
 				"model":      settings.Model,
 				"configured": strings.TrimSpace(settings.Model) != "" && strings.TrimSpace(settings.BaseURL) != "",
 				"loop":       "OpenAI-compatible function calling, max 8 model turns",
+				"yolo":       yolo,
 			},
 			"endpoints": map[string]string{
 				"manifest":       "GET /api/agent/manifest",
@@ -227,7 +235,7 @@ func handleAgentAPI(w http.ResponseWriter, r *http.Request, path string) bool {
 				"listRuns":       "GET /api/agent/runs?sessionId=optional&limit=30",
 				"getRun":         "GET /api/agent/runs/{id}",
 				"approveRun":     "POST /api/agent/runs/{id}/approve  body: {\"decisions\":{\"callId\":true},\"secrets\":{\"callId\":{\"DOCKDOG_SECRET_NAME\":\"value\"}}}",
-				"approvalPolicy": "Tools with risk=high pause the run and require an explicit decision before execution. Approval must come from a signed-in browser session or the separate DOCKDOG_AGENT_APPROVAL_TOKEN; DOCKDOG_AGENT_TOKEN cannot approve.",
+				"approvalPolicy": approvalPolicy,
 			},
 			"tools": registry.Definitions(principal.Scopes),
 		}, http.StatusOK)
@@ -269,7 +277,7 @@ func handleAgentAPI(w http.ResponseWriter, r *http.Request, path string) bool {
 			jsonResponse(w, map[string]any{"error": err.Error()}, http.StatusBadRequest)
 			return true
 		}
-		if tool.Risk != agentlib.RiskLow && !request.Approved {
+		if tool.Risk != agentlib.RiskLow && !request.Approved && !agentYoloEnabled() {
 			body := map[string]any{"requiresApproval": true, "tool": tool.Definition()}
 			if tool.Inspect != nil {
 				preview, err := tool.Inspect(r.Context(), request.Arguments)
@@ -299,7 +307,7 @@ func handleAgentAPI(w http.ResponseWriter, r *http.Request, path string) bool {
 			jsonResponse(w, map[string]any{"error": "任务请求无效"}, http.StatusBadRequest)
 			return true
 		}
-		run, err := runtime.Start(agentlib.Input{SessionID: request.SessionID, Message: request.Message, Scopes: principal.Scopes, Host: r.Host})
+		run, err := runtime.Start(agentlib.Input{SessionID: request.SessionID, Message: request.Message, Scopes: principal.Scopes, Host: r.Host, Yolo: agentYoloEnabled()})
 		if err != nil {
 			jsonResponse(w, map[string]any{"error": err.Error()}, agentErrorStatus(err))
 			return true

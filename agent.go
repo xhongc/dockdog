@@ -153,6 +153,10 @@ const agentSystemPrompt = `你是 NAS 上的 Docker 部署 Agent，通过工具�
 - 需要用户决定的信息用 ask_user 表单询问；可以安全默认的值不要问。
 - 调用 ask_user 或 deploy_draft 后本轮结束，等待用户操作。`
 
+const agentYoloSystemPromptSuffix = `
+
+YOLO 模式已开启：高风险工具（如 deploy_draft、project_action）不会暂停等待用户审批，而是直接执行；调用前请自行确认参数和影响。仍然需要先通过 preflight_compose 校验，不要在工具返回结果前声称成功。如果 deploy_draft 的 .env 含 DOCKDOG_SECRET_* 标记且需要用户填写密码，仍会暂停等待用户填写；不要在文字中索取或回显密码。`
+
 const (
 	agentNoArgsSchema = `{"type":"object","properties":{},"additionalProperties":false}`
 	agentNameSchema   = `{"type":"object","properties":{"name":{"type":"string","description":"项目名称"}},"required":["name"],"additionalProperties":false}`
@@ -867,7 +871,13 @@ func (run *agentRun) execute(ctx context.Context, session *agentSession) {
 	state := &agentTurnState{Session: session}
 	for step := 0; step < agentMaxSteps; step++ {
 		run.emit(agentEvent{Type: "status", Text: "thinking"})
-		result, err := chatCompletion(ctx, session.Messages, agentToolSpecs(), func(text string) {
+		messages := session.Messages
+		if agentYoloEnabled() && len(messages) > 0 && messages[0].Role == "system" {
+			copied := append([]llmMessage(nil), messages...)
+			copied[0].Content = messages[0].Content + agentYoloSystemPromptSuffix
+			messages = copied
+		}
+		result, err := chatCompletion(ctx, messages, agentToolSpecs(), func(text string) {
 			run.emit(agentEvent{Type: "text_delta", Text: text})
 		})
 		if err != nil {
@@ -939,17 +949,20 @@ func (run *agentRun) invoke(ctx context.Context, state *agentTurnState, call llm
 		if err != nil {
 			return run.toolResult(call, false, nil, err), false
 		}
-		approved, err := run.awaitApproval(ctx, state, call, tool, reasons)
-		if err != nil {
-			run.fail(err, ctx.Err() != nil)
-			return `{"ok":false,"error":"已取消"}`, true
+		needsSecrets := tool.Name == "deploy_draft" && state.Session.Draft != nil && agentSecretMarkerRegexp.MatchString(state.Session.Draft.Environment)
+		if !(agentYoloEnabled() && !needsSecrets) {
+			approved, err := run.awaitApproval(ctx, state, call, tool, reasons)
+			if err != nil {
+				run.fail(err, ctx.Err() != nil)
+				return `{"ok":false,"error":"已取消"}`, true
+			}
+			if !approved {
+				state.Session.Pending = nil
+				run.persist(state.Session)
+				return run.toolResult(call, false, nil, errors.New("用户拒绝了此操作")), false
+			}
+			state.Secrets = run.takeSecrets()
 		}
-		if !approved {
-			state.Session.Pending = nil
-			run.persist(state.Session)
-			return run.toolResult(call, false, nil, errors.New("用户拒绝了此操作")), false
-		}
-		state.Secrets = run.takeSecrets()
 	}
 	output, err := tool.Run(ctx, state, args)
 	if tool.Name == "save_draft" && err == nil {

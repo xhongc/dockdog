@@ -129,7 +129,7 @@ function ApprovalCard({ run, busy, onDecide }) {
   return <section className="aw-approval" aria-label={t("待审批操作")}>
     <div className="aw-approval-head">
       <ShieldAlert size={17}/>
-      <div><strong>{t("需要你的审批")}</strong><p>{t("以下高风险操作由模型发起，Dockdog 不会自动执行。逐项决定后提交；如配置中有密钥占位符，请在这里填写对应值。")}</p></div>
+      <div><strong>{t("需要你的审批")}</strong><p>{t("以下高风险操作正在等待你的决定。逐项决定后提交；如配置中有密钥占位符，请在这里填写对应值。")}</p></div>
     </div>
     {run.pending.map(call => <div className="aw-call" key={call.id}>
       <div className="aw-call-head">
@@ -171,7 +171,7 @@ function Capabilities({ manifest, tab, setTab, history, currentSessionId, onOpen
     {tab === 'tools' && <div className="aw-tab-body">
       {!manifest && <p className="aw-side-note">{t("正在读取能力清单…")}</p>}
       {manifest && <>
-        <p className="aw-side-note">{t("模型只能通过下列受控工具操作 NAS，")}<b>{t("高风险")}</b>{t("工具必须经你审批。")}</p>
+        <p className="aw-side-note">{manifest.runtime?.yolo ? t("YOLO 模式已开启：模型可通过下列受控工具操作 NAS，高风险工具会自动执行，仅缺少新密钥时等待你填写。") : <>{t("模型只能通过下列受控工具操作 NAS，")}<b>{t("高风险")}</b>{t("工具必须经你审批。")}</>}</p>
         <ul className="aw-tool-list">
           {(manifest.tools || []).map(tool => <li className="aw-tool" key={tool.name}>
             <details>
@@ -405,6 +405,7 @@ export default function AgentPage({ api, expanded, setExpanded, onOpenSettings, 
     </header>
     {manifestError && <div className="aw-banner is-error" role="alert"><AlertTriangle size={17}/><div><strong>{t("无法连接 Agent 服务")}</strong><p>{manifestError}</p></div></div>}
     {manifest && !configured && <div className="aw-banner is-warn"><Settings2 size={17}/><div><strong>{t("尚未配置 Agent 模型")}</strong><p>{t("请在设置中填写模型名称和 OpenAI 兼容 API 地址，并在服务端环境变量中提供")} <code>DOCKDOG_AI_API_KEY</code>{t("。未配置前仍可浏览能力目录。")}</p></div><button type="button" className="primary-button" onClick={onOpenSettings}>{t("前往设置")} <ArrowUpRight size={14}/></button></div>}
+    {manifest && manifest.runtime?.yolo && <div className="aw-banner is-danger" role="alert"><AlertTriangle size={17}/><div><strong>{t("YOLO 模式已开启")}</strong><p>{t("高风险操作会在预览后自动执行，不再逐项等待你的审批；仅当需要你填写新的密钥时才会暂停。")}</p></div></div>}
 
     {showTools && <Capabilities manifest={manifest} tab={tab} setTab={setTab} history={history} currentSessionId={sessionId} onOpenSession={openSession} onRefreshHistory={loadHistory} historyBusy={historyBusy}/>}
         <div className="aw-thread" ref={thread} hidden={showTools} aria-live="polite" onScroll={event => {
@@ -414,7 +415,7 @@ export default function AgentPage({ api, expanded, setExpanded, onOpenSettings, 
           {!runs.length && <div className="aw-empty">
             <span className="aw-empty-icon"><ShieldCheck size={24}/></span>
             <strong>{t("交给 Agent 一个 NAS 运维任务")}</strong>
-            <p>{t("它会先读取状态、按需调用工具；任何高风险写操作都会先给出预览，等你批准后才执行。试试：")}</p>
+            <p>{manifest?.runtime?.yolo ? t("它会先读取状态、按需调用工具；YOLO 模式已开启，高风险写操作会在预览后自动执行。试试：") : t("它会先读取状态、按需调用工具；任何高风险写操作都会先给出预览，等你批准后才执行。试试：")}</p>
             <div className="aw-examples">{examples.map(example => <button type="button" key={example} className="aw-example" onClick={() => send(example)} disabled={sessionBusy || !configured}>{example}<ArrowUpRight size={13}/></button>)}</div>
           </div>}
           {runs.map(run => <RunCard key={run.id} run={run} approverBusy={approvingId === run.id} onDecide={decide}/>)}

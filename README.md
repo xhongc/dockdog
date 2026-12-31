@@ -46,6 +46,7 @@ services:
       DOCKDOG_AI_API_KEY: ${DOCKDOG_AI_API_KEY:-}
       DOCKDOG_AGENT_TOKEN: ${DOCKDOG_AGENT_TOKEN:-}
       DOCKDOG_AGENT_APPROVAL_TOKEN: ${DOCKDOG_AGENT_APPROVAL_TOKEN:-}
+      DOCKDOG_AGENT_YOLO: ${DOCKDOG_AGENT_YOLO:-}
       DOCKDOG_DATA_DIR: /data
       DOCKDOG_STORAGE_PATH: /data
     ports:
@@ -113,6 +114,7 @@ GHCR 发布使用仓库自带的 `GITHUB_TOKEN`，无需配置额外 Secret。�
 | `DOCKDOG_AI_API_KEY` | Agent 服务端 API Key，不会显示在页面中 |
 | `DOCKDOG_AGENT_TOKEN` | 外部 Agent 调用 `/api/agent/*` 的 Bearer Token，可发起运行和调用工具但不能审批；留空时只有已登录的浏览器会话可以访问 |
 | `DOCKDOG_AGENT_APPROVAL_TOKEN` | 可选的独立审批令牌：只能查看运行记录和提交审批，不能发起运行或调用工具；请使用与 `DOCKDOG_AGENT_TOKEN` 不同的随机值 |
+| `DOCKDOG_AGENT_YOLO` | 首次启动且尚未保存 Agent 设置时的默认 YOLO 模式：`1`/`true`/`yes`/`on` 开启后，高风险工具预览后自动执行、无需逐项审批（仍需用户新填密钥的调用除外）；页面保存过设置后以页面设置为准 |
 | `DOCKDOG_AGENT_DEPLOY_WAIT_SECONDS` | `deploy_project` 等待部署完成的秒数，默认 `180`，限制在 10–600 |
 
 Agent 示例：
@@ -182,7 +184,8 @@ Dockdog 现在首先是一个可被模型和外部 Agent 驱动的 NAS Docker �
 
 ### 审批与安全语义
 
-- 高风险工具（`risk=high`）不能由模型直接执行；HTTP 直接调用时必须显式带上 `"approved": true`，或在运行中经过人工审批。
+- 高风险工具（`risk=high`）默认不能由模型直接执行；HTTP 直接调用时必须显式带上 `"approved": true`，或在运行中经过人工审批。
+- YOLO 模式默认关闭，可在 设置 → Agent 模型 中开启，或在首次启动且未保存设置时通过 `DOCKDOG_AGENT_YOLO`（`1`/`true`/`yes`/`on`）启用；保存过页面设置后以页面设置为准。开启后，新运行时的高风险工具仍先执行 `Inspect` 生成预览并记录步骤，随后自动执行，不再进入 `awaiting_approval`；仅当调用含有无法从项目沿用、需要用户新填写的 `DOCKDOG_SECRET_*` 占位符时才会暂停审批。密钥替换仍只在内存中完成，所有工具调用继续写入审计日志；`/api/agent/manifest` 会返回 `runtime.yolo`，直接调用工具时不再要求 `approved: true`。旧版 `/api/ai/*` 也会跳过逐项审批，但 `deploy_draft` 草稿含 `DOCKDOG_SECRET_*` 标记时仍要求审批以收集密码。
 - 审批权与发起权隔离：`DOCKDOG_AGENT_TOKEN` 可以发起运行和调用工具，但不能审批，`POST /api/agent/runs/{id}/approve` 会返回 `403` 并带 `"approvalRequired": true`；只有已登录的浏览器会话或独立配置的 `DOCKDOG_AGENT_APPROVAL_TOKEN` 可以审批，后者只能调用 `GET /api/agent/manifest`、`GET /api/agent/runs`、`GET /api/agent/runs/{id}` 和 `POST /api/agent/runs/{id}/approve`，不能发起运行或调用工具。两个环境变量取值相同时只按 `DOCKDOG_AGENT_TOKEN` 处理，仍然不能审批。
 - 危险 Compose 配置硬拦截：Agent 的 `preflight_compose` 与 `deploy_project` 在服务端预检时解析归一化后的配置（覆盖 override、锚点和短语法），检查 `privileged`、`network_mode` / `pid` / `ipc` / `uts` / `userns_mode` / `cgroup` 使用 `host`、危险 `cap_add`（`ALL`、`SYS_ADMIN`、`SYS_MODULE`、`SYS_PTRACE`、`SYS_RAWIO`、`DAC_READ_SEARCH`）、`security_opt` 含 `unconfined` 或 `label:disable`、`devices` 设备映射，以及挂载 `docker.sock` / `podman.sock` / `containerd.sock`。命中时 `preflight_compose` 返回 `safetyIssues`，`deploy_project` 直接返回错误供模型修正（`beginComposeDeployment` 返回 `422` 与 `safetyIssues`），不会进入审批或部署。手动在 Compose 编辑器部署不受限制：`/api/compose` 不强制拦截，`/api/compose/preflight` 只返回 `safetyIssues`，部署前以确认提示告知。
 - 工具参数在写入运行记录、步骤和消息前统一脱敏：`password`、`apiKey`、`token` 等键的值，以及 `.env` 和 Compose 中的密码类变量，都会替换为 `[已隐藏]`；唯一的例外是 `DOCKDOG_SECRET_<大写名称>` 占位符，它会原样保留，用于告诉审批卡片需要收集哪些密钥。
@@ -367,3 +370,14 @@ node --test frontend/src/agentDraft.test.js
 欢迎提交 Issue 和 Pull Request。提交前请运行 CI 中的 Go、前端和 Compose 检查。
 
 Dockdog 的设计研究参考了 [Arcane](https://github.com/getarcaneapp/arcane)，相关归属和许可信息见 [ATTRIBUTION.md](ATTRIBUTION.md)。
+
+## 端到端测试
+
+E2E 使用真实编译的 Dockdog 二进制、隔离的临时数据目录、假 Docker CLI 和本地假 OpenAI 服务，不会操作宿主机 Docker 或发送真实模型请求。首次运行需安装 Playwright 及 Chrome：
+
+```bash
+npx playwright install chrome
+npm run test:e2e
+```
+
+可用 `E2E_CHANNEL=chromium` 切换浏览器通道；`E2E_SKIP_WEB_BUILD=1` 可跳过 E2E 启动时的前端构建。
