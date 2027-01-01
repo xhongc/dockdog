@@ -404,7 +404,7 @@ export default function AgentPage({ api, expanded, setExpanded, onOpenSettings, 
       </div>
     </header>
     {manifestError && <div className="aw-banner is-error" role="alert"><AlertTriangle size={17}/><div><strong>{t("无法连接 Agent 服务")}</strong><p>{manifestError}</p></div></div>}
-    {manifest && !configured && <div className="aw-banner is-warn"><Settings2 size={17}/><div><strong>{t("尚未配置 Agent 模型")}</strong><p>{t("请在设置中填写模型名称和 OpenAI 兼容 API 地址，并在服务端环境变量中提供")} <code>DOCKDOG_AI_API_KEY</code>{t("。未配置前仍可浏览能力目录。")}</p></div><button type="button" className="primary-button" onClick={onOpenSettings}>{t("前往设置")} <ArrowUpRight size={14}/></button></div>}
+    {manifest && !configured && <div className="aw-banner is-warn"><Settings2 size={17}/><div><strong>{t("尚未配置 Agent 模型")}</strong><p>{t("请在设置中填写模型名称、OpenAI 兼容 API 地址和 API Key。未配置前仍可浏览能力目录。")}</p></div><button type="button" className="primary-button" onClick={onOpenSettings}>{t("前往设置")} <ArrowUpRight size={14}/></button></div>}
     {manifest && manifest.runtime?.yolo && <div className="aw-banner is-danger" role="alert"><AlertTriangle size={17}/><div><strong>{t("YOLO 模式已开启")}</strong><p>{t("高风险操作会在预览后自动执行，不再逐项等待你的审批；仅当需要你填写新的密钥时才会暂停。")}</p></div></div>}
 
     {showTools && <Capabilities manifest={manifest} tab={tab} setTab={setTab} history={history} currentSessionId={sessionId} onOpenSession={openSession} onRefreshHistory={loadHistory} historyBusy={historyBusy}/>}

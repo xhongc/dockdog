@@ -53,7 +53,7 @@ func currentAgentRuntime() (*agentlib.Runtime, error) {
 			return nil, "", fmt.Errorf("%w: 请先在 设置 → Agent 模型 中填写模型名称和 OpenAI 兼容 API 地址", agentlib.ErrModelNotConfigured)
 		}
 		client := &agentlib.OpenAIClient{
-			BaseURL: settings.BaseURL, APIKey: strings.TrimSpace(os.Getenv("DOCKDOG_AI_API_KEY")), Model: settings.Model,
+			BaseURL: settings.BaseURL, APIKey: aiAPIKey(), Model: settings.Model,
 		}
 		return client, settings.Model, nil
 	}

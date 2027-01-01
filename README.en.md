@@ -109,7 +109,7 @@ Make the Docker Hub repository Public for anonymous pulls. Set `DOCKDOG_IMAGE=yo
 | `DOCKDOG_BACKUP_KEY` | Enables chunked AES-GCM encryption for new volume and directory backups |
 | `DOCKDOG_AI_MODEL` | Default Agent model on first startup |
 | `DOCKDOG_AI_BASE_URL` | OpenAI-compatible API endpoint |
-| `DOCKDOG_AI_API_KEY` | Server-side Agent API key; it is never shown in the UI |
+| `DOCKDOG_AI_API_KEY` | Fallback Agent API key; you can also save a key on the Settings → Agent model page. A key saved in the UI takes precedence over this variable and is never echoed back to the page |
 | `DOCKDOG_AGENT_TOKEN` | Bearer token for external Agents calling `/api/agent/*`; it can start runs and invoke tools but cannot approve. When empty, only a signed-in browser session can use these endpoints |
 | `DOCKDOG_AGENT_APPROVAL_TOKEN` | Optional separate approval token: it can only view runs and submit approvals, never start runs or invoke tools. Use a different random value from `DOCKDOG_AGENT_TOKEN` |
 | `DOCKDOG_AGENT_YOLO` | Default YOLO mode before any Agent settings are saved: `1`/`true`/`yes`/`on` runs high-risk tools automatically after a preview without per-action approval (except calls that need new user-provided secrets). Once settings are saved from the UI, the saved value wins |
@@ -221,7 +221,7 @@ The authoritative argument JSON Schema always comes from the running instance: `
 
 Open the Agent from the input bar at the bottom of the page. The conversation shows progress, change previews, and approval cards. The panel menu provides conversation history and the tool catalog. Enter any required secrets in the approval card, or reuse saved secrets when updating a project. To get started, configure a model under Settings → Agent Model.
 
-The model name and endpoint come from the settings page or the `DOCKDOG_AI_MODEL` and `DOCKDOG_AI_BASE_URL` environment variables; the API key is supplied only through the server-side `DOCKDOG_AI_API_KEY` environment variable. The former “Agent Deployment” form chat is no longer the default entry point.
+The model name and endpoint come from the settings page or the `DOCKDOG_AI_MODEL` and `DOCKDOG_AI_BASE_URL` environment variables. The API key can be entered on the settings page (stored server-side, never echoed back, and clearable at any time) and falls back to the server-side `DOCKDOG_AI_API_KEY` environment variable when not saved. The former “Agent Deployment” form chat is no longer the default entry point.
 
 ### Compatibility
 

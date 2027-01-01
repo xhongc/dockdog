@@ -111,7 +111,7 @@ GHCR 发布使用仓库自带的 `GITHUB_TOKEN`，无需配置额外 Secret。�
 | `DOCKDOG_BACKUP_KEY` | 为新建的卷和目录备份启用 AES-GCM 分块加密 |
 | `DOCKDOG_AI_MODEL` | 首次启动时使用的 Agent 模型名称 |
 | `DOCKDOG_AI_BASE_URL` | OpenAI 兼容 API 地址 |
-| `DOCKDOG_AI_API_KEY` | Agent 服务端 API Key，不会显示在页面中 |
+| `DOCKDOG_AI_API_KEY` | Agent API Key 的默认值；也可在「设置 → Agent 模型」中填写并保存在服务端，页面保存的 Key 优先于此环境变量，且 Key 本身不会回显到页面 |
 | `DOCKDOG_AGENT_TOKEN` | 外部 Agent 调用 `/api/agent/*` 的 Bearer Token，可发起运行和调用工具但不能审批；留空时只有已登录的浏览器会话可以访问 |
 | `DOCKDOG_AGENT_APPROVAL_TOKEN` | 可选的独立审批令牌：只能查看运行记录和提交审批，不能发起运行或调用工具；请使用与 `DOCKDOG_AGENT_TOKEN` 不同的随机值 |
 | `DOCKDOG_AGENT_YOLO` | 首次启动且尚未保存 Agent 设置时的默认 YOLO 模式：`1`/`true`/`yes`/`on` 开启后，高风险工具预览后自动执行、无需逐项审批（仍需用户新填密钥的调用除外）；页面保存过设置后以页面设置为准 |
@@ -223,7 +223,7 @@ Dockdog 现在首先是一个可被模型和外部 Agent 驱动的 NAS Docker �
 
 从页面底部的 Agent 输入栏展开会话。回复中可以查看工具执行步骤、变更预览和审批卡片，面板菜单提供历史会话和能力目录。审批所需的密钥可在卡片中填写，更新项目时也可以沿用已经保存的密钥。首次使用可在「设置 → Agent 模型」中完成配置。
 
-模型名称和地址来自设置页或环境变量 `DOCKDOG_AI_MODEL`、`DOCKDOG_AI_BASE_URL`，API Key 只通过服务端环境变量 `DOCKDOG_AI_API_KEY` 提供。旧的“Agent 部署”表单对话已不再是默认入口。
+模型名称和地址来自设置页或环境变量 `DOCKDOG_AI_MODEL`、`DOCKDOG_AI_BASE_URL`；API Key 可在设置页填写（保存在服务端，页面只显示是否已配置，可随时清除），未保存时回退到服务端环境变量 `DOCKDOG_AI_API_KEY`。旧的“Agent 部署”表单对话已不再是默认入口。
 
 ### 兼容说明
 

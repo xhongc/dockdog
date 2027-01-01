@@ -28,6 +28,66 @@ type aiSettings struct {
 	Yolo    bool   `json:"yolo"`
 }
 
+const aiAPIKeyStateKey = "ai-api-key"
+
+// storedAIAPIKey 返回设置页保存的 API Key；读取失败时视为未配置。
+func storedAIAPIKey() string {
+	value, ok, err := getAppState(aiAPIKeyStateKey)
+	if err != nil || !ok {
+		return ""
+	}
+	return strings.TrimSpace(value)
+}
+
+// aiAPIKey 返回当前生效的 API Key：设置页保存的优先，其次回退到环境变量。
+func aiAPIKey() string {
+	if key := storedAIAPIKey(); key != "" {
+		return key
+	}
+	return strings.TrimSpace(os.Getenv("DOCKDOG_AI_API_KEY"))
+}
+
+// aiAPIKeySource 描述 API Key 的来源，用于设置页提示。
+func aiAPIKeySource() string {
+	if storedAIAPIKey() != "" {
+		return "stored"
+	}
+	if strings.TrimSpace(os.Getenv("DOCKDOG_AI_API_KEY")) != "" {
+		return "env"
+	}
+	return "none"
+}
+
+// validAIAPIKey 校验 API Key 的基本格式；空字符串由调用方单独处理。
+func validAIAPIKey(key string) bool {
+	if key == "" || len(key) > 512 {
+		return false
+	}
+	for _, r := range key {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// aiSettingsView 是返回给前端的设置视图，不包含 API Key 本身。
+type aiSettingsView struct {
+	Model            string `json:"model"`
+	BaseURL          string `json:"baseUrl"`
+	Yolo             bool   `json:"yolo"`
+	APIKeyConfigured bool   `json:"apiKeyConfigured"`
+	APIKeySource     string `json:"apiKeySource"`
+}
+
+func viewAISettings(settings aiSettings) aiSettingsView {
+	source := aiAPIKeySource()
+	return aiSettingsView{
+		Model: settings.Model, BaseURL: settings.BaseURL, Yolo: settings.Yolo,
+		APIKeyConfigured: source != "none", APIKeySource: source,
+	}
+}
+
 // envFlag reports whether an environment variable is set to a truthy value.
 func envFlag(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
@@ -95,24 +155,58 @@ func aiSettingsHandler(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, map[string]string{"error": "读取 AI 设置失败"}, http.StatusInternalServerError)
 			return
 		}
-		jsonResponse(w, settings, http.StatusOK)
+		jsonResponse(w, viewAISettings(settings), http.StatusOK)
 	case http.MethodPut:
-		var settings aiSettings
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&settings) != nil {
+		var request struct {
+			aiSettings
+			APIKey      string `json:"apiKey"`
+			ClearAPIKey bool   `json:"clearApiKey"`
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&request) != nil {
 			jsonResponse(w, map[string]string{"error": "AI 设置无效"}, http.StatusBadRequest)
 			return
 		}
-		saved, err := saveAISettings(settings)
+		apiKey := strings.TrimSpace(request.APIKey)
+		if request.ClearAPIKey && apiKey != "" {
+			jsonResponse(w, map[string]string{"error": "不能同时保存和清除 API Key"}, http.StatusBadRequest)
+			return
+		}
+		if !request.ClearAPIKey && apiKey != "" && !validAIAPIKey(apiKey) {
+			jsonResponse(w, map[string]string{"error": "API Key 格式无效"}, http.StatusBadRequest)
+			return
+		}
+		saved, err := saveAISettings(request.aiSettings)
 		if err != nil {
 			jsonResponse(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
 			return
 		}
+		keyChanged := false
+		if request.ClearAPIKey {
+			if err := putAppState(aiAPIKeyStateKey, ""); err != nil {
+				jsonResponse(w, map[string]string{"error": "保存 API Key 失败"}, http.StatusInternalServerError)
+				return
+			}
+			keyChanged = true
+		} else if apiKey != "" {
+			if err := putAppState(aiAPIKeyStateKey, apiKey); err != nil {
+				jsonResponse(w, map[string]string{"error": "保存 API Key 失败"}, http.StatusInternalServerError)
+				return
+			}
+			keyChanged = true
+		}
 		detail := "模型和 API 地址已更新"
+		if keyChanged {
+			if request.ClearAPIKey {
+				detail += "，已清除保存的 API Key"
+			} else {
+				detail += "，API Key 已更新"
+			}
+		}
 		if saved.Yolo {
-			detail = "模型和 API 地址已更新，YOLO 模式已开启"
+			detail += "，YOLO 模式已开启"
 		}
 		recordAudit(r, "ai.settings_updated", detail)
-		jsonResponse(w, saved, http.StatusOK)
+		jsonResponse(w, viewAISettings(saved), http.StatusOK)
 	default:
 		jsonResponse(w, map[string]string{"error": "不支持此操作"}, http.StatusMethodNotAllowed)
 	}
@@ -186,7 +280,7 @@ func chatCompletion(ctx context.Context, messages []llmMessage, tools []llmTool,
 	if len(payload) > llmRequestLimit {
 		return llmResult{}, errors.New("对话内容超过模型限制，请新建对话")
 	}
-	key := strings.TrimSpace(os.Getenv("DOCKDOG_AI_API_KEY"))
+	key := aiAPIKey()
 	if key == "" {
 		key = "unused"
 	}

@@ -99,6 +99,67 @@ func sseToolCall(name, arguments string) string {
 	return string(payload)
 }
 
+func TestAISettingsAPIKeyStorageAndPrecedence(t *testing.T) {
+	t.Setenv("DOCKDOG_DATA_DIR", t.TempDir())
+	t.Setenv("DOCKDOG_PASSWORD", "test-password")
+	t.Setenv("DOCKDOG_AI_API_KEY", "env-key")
+	token := createSession()
+	defer revokeSession(token)
+	call := func(method, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(method, "/api/ai/settings", strings.NewReader(body))
+		request.AddCookie(&http.Cookie{Name: "dockdog_session", Value: token})
+		response := httptest.NewRecorder()
+		api(response, request)
+		return response
+	}
+	response := call(http.MethodGet, "")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"apiKeySource":"env"`) || strings.Contains(response.Body.String(), "env-key") {
+		t.Fatalf("environment key view: %d %s", response.Code, response.Body.String())
+	}
+	// 保存模型后无效的 API Key 不应被接受。
+	if response = call(http.MethodPut, `{"model":"m","baseUrl":"https://example.com/v1","apiKey":"bad key"}`); response.Code != http.StatusBadRequest {
+		t.Fatalf("invalid key accepted: %d %s", response.Code, response.Body.String())
+	}
+	if response = call(http.MethodPut, `{"model":"m","baseUrl":"https://example.com/v1","apiKey":"page-key","clearApiKey":true}`); response.Code != http.StatusBadRequest {
+		t.Fatalf("conflicting key request accepted: %d", response.Code)
+	}
+	response = call(http.MethodPut, `{"model":"m","baseUrl":"https://example.com/v1","apiKey":"page-key"}`)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"apiKeySource":"stored"`) || strings.Contains(response.Body.String(), "page-key") {
+		t.Fatalf("stored key view: %d %s", response.Code, response.Body.String())
+	}
+	if aiAPIKey() != "page-key" {
+		t.Fatalf("stored key not preferred: %q", aiAPIKey())
+	}
+	var gotAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(sseResponse(sseText("ok"))))
+	}))
+	defer server.Close()
+	if _, err := saveAISettings(aiSettings{Model: "test-model", BaseURL: server.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chatCompletion(context.Background(), []llmMessage{{Role: "user", Content: "hi"}}, nil, nil); err != nil {
+		t.Fatalf("chat with stored key: %v", err)
+	}
+	if gotAuth != "Bearer page-key" {
+		t.Fatalf("authorization header = %q", gotAuth)
+	}
+	// 留空保存保留已存 Key。
+	if response = call(http.MethodPut, `{"model":"m","baseUrl":"https://example.com/v1","apiKey":""}`); response.Code != http.StatusOK || aiAPIKey() != "page-key" {
+		t.Fatalf("blank save changed key: %d %q", response.Code, aiAPIKey())
+	}
+	response = call(http.MethodPut, `{"model":"m","baseUrl":"https://example.com/v1","clearApiKey":true}`)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"apiKeySource":"env"`) {
+		t.Fatalf("clear key view: %d %s", response.Code, response.Body.String())
+	}
+	if aiAPIKey() != "env-key" {
+		t.Fatalf("env fallback not restored: %q", aiAPIKey())
+	}
+}
+
 func TestReadLLMStreamParsesToolCallsAndText(t *testing.T) {
 	result, err := readLLMStream("text/event-stream", strings.NewReader(
 		sseResponse(sseText("你好"), sseToolCall("ask_user", `{"fields":[]}`), sseText("！")),
