@@ -1,20 +1,86 @@
-# Dockdog
+<p align="center">
+  <img src="docs/assets/dockdog-logo.svg" alt="Dockdog 小狗徽章" width="168">
+</p>
 
-[English](README.en.md)
+<h1 align="center">Dockdog</h1>
 
-**打开你的 NAS 应用，管理背后的容器。**
+<p align="center"><strong>打开你的 NAS 应用，管理背后的容器。</strong></p>
 
-Dockdog 是给 NAS 和家庭服务器用的自托管控制台。把音乐库、照片库和常用服务收藏在应用导航里。要部署新应用、查看容器日志或安排自动更新时，在同一个页面就能找到入口。
+<p align="center">
+  <a href="https://github.com/xhongc/dockdog/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/xhongc/dockdog?style=flat-square"></a>
+  <a href="https://hub.docker.com/r/xhongc/dockdog"><img alt="Docker pulls" src="https://img.shields.io/docker/pulls/xhongc/dockdog?style=flat-square"></a>
+  <img alt="双架构 amd64 / arm64" src="https://img.shields.io/badge/arch-amd64%20%7C%20arm64-blue?style=flat-square">
+  <img alt="Go" src="https://img.shields.io/badge/backend-Go-00ADD8?style=flat-square">
+</p>
 
-[快速开始](#快速开始) · [界面预览](#界面预览)
+<p align="center">
+  <a href="README.en.md">English</a> · <a href="#30-秒部署">30 秒部署</a> · <a href="#界面预览">界面预览</a> · <a href="#agent-审批安全让-ai-管容器先过你这一关">Agent 审批安全</a> · <a href="#快速开始">完整文档</a>
+</p>
 
-## 你可以用 Dockdog 做什么
+Dockdog 是给 NAS 和家庭服务器用的自托管控制台。把音乐库、照片库和常用服务收藏在应用导航里；要部署新应用、查看容器日志或安排自动更新时，在同一个页面就能找到入口。不用再记一串端口号，也不用为改个配置 SSH 进 NAS。
 
-- **把常用应用放在首页。** 搜索和收藏 NAS 服务，按用途分组，也可以换上自己的背景。
-- **从模板部署应用。** 选一个模板，调整端口和数据目录。Dockdog 会在部署前提示端口冲突和需要确认的挂载。
-- **查看服务运行情况。** 看哪些容器在运行、占用多少资源，遇到问题可以直接查看日志。
-- **把重复的事交给计划任务。** 定期检查镜像更新、重启容器或备份数据。
-- **用自然语言交代任务。** 在任意管理页面打开底部的 Agent，问它查日志、准备部署或安排更新。高风险操作会先请你确认。
+> 当前为 `edge` 预览版，正式版发布后会提供 `latest` 与语义化版本标签。欢迎试用并提 Issue。
+
+## 四合一：一个入口，管好整个 NAS
+
+| 能力 | 做什么 |
+| --- | --- |
+| **应用导航** | 把常用应用放在首页：搜索、收藏、按用途分组，还能换上自己的背景 |
+| **Docker 仪表盘** | 看哪些容器在运行、占用多少资源，遇到问题直接查看日志 |
+| **模板部署 + 自动化** | 选模板调整端口和数据目录，部署前提示端口冲突与需确认的挂载；计划任务定期检查镜像更新、重启容器、加密备份数据 |
+| **Agent Native** | 用自然语言交代任务：查日志、准备部署、安排更新；高风险操作先经你审批（见下） |
+
+## 和现有工具比
+
+| | Dockdog | Portainer | Dockge | 导航页类 |
+| --- | --- | --- | --- | --- |
+| 应用导航收藏 | ✅ | ❌ | ❌ | ✅ |
+| 容器状态 / 日志 | ✅ | ✅ | 部分 | ❌ |
+| Compose 模板部署 | ✅（带预检） | ✅ | ✅ | ❌ |
+| 自动更新 / 备份计划 | ✅ | 部分 | ❌ | ❌ |
+| AI 自然语言管理 + 审批 | ✅ | ❌ | ❌ | ❌ |
+| 定位 | NAS 家庭用户，一个页面全搞定 | 专业运维，功能全但重 | 只管 Compose | 只收藏，不管容器 |
+
+## 30 秒部署
+
+需要 Docker Engine 和 Docker Compose。保存为 `compose.yaml`：
+
+```yaml
+services:
+  dockdog:
+    image: xhongc/dockdog:edge
+    environment:
+      DOCKDOG_PASSWORD: "请替换为随机长密码"
+      DOCKDOG_DATA_DIR: /data
+      DOCKDOG_STORAGE_PATH: /data
+    ports:
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /proc/net:/host-proc-net:ro
+      - dockdog_data:/data
+    restart: unless-stopped
+
+volumes:
+  dockdog_data:
+```
+
+```bash
+docker compose up -d
+```
+
+打开 <http://localhost:8080> 即可。Docker socket 等价于宿主机管理权限，请只在可信内网使用，并在 NAS 反向代理上启用 HTTPS。Agent、加密备份等全部可选配置见下方[快速开始](#快速开始)的完整 Compose。
+
+## Agent 审批安全：让 AI 管容器，先过你这一关
+
+在任意管理页面打开底部的 Agent，用一句话交代任务。它能查日志、准备部署、安排更新——但**高风险操作不会直接执行**：
+
+- **审批预览**：部署、删除、更新等高风险工具先生成影响预览，你点头才执行
+- **危险配置硬拦截**：`privileged`、host 网络、挂载 `docker.sock` 等危险 Compose 设置在服务端预检时直接拒绝，不进审批、不部署
+- **密钥脱敏**：密码与 Token 不写入运行记录、不发送给模型；需要密钥时用占位符在审批卡片里收集，只在内存中使用
+- **审批权隔离**：外部 Agent 的 Token 能发起任务但不能自己审批
+
+![Agent 查看容器详情](docs/screenshots/agent-conversation.png)
 
 ## 界面预览
 
@@ -33,6 +99,10 @@ Dockdog 是给 NAS 和家庭服务器用的自托管控制台。把音乐库、�
 需要 Docker Engine 和 Docker Compose。Docker socket 等价于宿主机管理权限，请只在可信内网使用，并在 NAS 反向代理上启用 HTTPS。
 
 将以下内容保存为 `compose.yaml`，无需下载源码或本地构建：
+
+<details>
+<summary>展开完整 compose.yaml（含 Agent / 备份等全部可选环境变量）</summary>
+
 
 ```yaml
 services:
@@ -60,6 +130,8 @@ services:
 volumes:
   dockdog_data:
 ```
+
+</details>
 
 启动服务：
 
@@ -381,3 +453,11 @@ npm run test:e2e
 ```
 
 可用 `E2E_CHANNEL=chromium` 切换浏览器通道；`E2E_SKIP_WEB_BUILD=1` 可跳过 E2E 启动时的前端构建。
+
+## Star 与反馈
+
+Dockdog 还在冷启动阶段，你的每一个 Star、每一次试用反馈都很重要：
+
+- ⭐ 觉得有用，点个 Star 让更多 NAS 用户看到它
+- 🐛 遇到问题或有功能建议，欢迎提 [Issue](https://github.com/xhongc/dockdog/issues)
+- 🔀 欢迎 Pull Request，提交前请运行 CI 中的 Go、前端和 Compose 检查
